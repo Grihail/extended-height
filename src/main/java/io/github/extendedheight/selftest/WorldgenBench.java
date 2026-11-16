@@ -22,9 +22,12 @@ import net.minecraftforge.common.DimensionManager;
 
 import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.api.gen.IParallelTerrain;
+import io.github.extendedheight.core.EhConfig;
 import io.github.extendedheight.core.GenProfiler;
 import io.github.extendedheight.core.GenProfiler.Stage;
 import io.github.extendedheight.core.MixinPlugin;
+import io.github.extendedheight.core.gen.TerrainPool;
 import io.netty.buffer.Unpooled;
 
 /** Стенд генерации (фазы worldgen, worldgen-baseline): раунды генерации, света, пакетов, сохранения и загрузки */
@@ -48,7 +51,16 @@ final class WorldgenBench {
         this.server = server;
         this.size = Integer.parseInt(SelfTest.property("size", "16"));
         this.rounds = Integer.parseInt(SelfTest.property("rounds", "3"));
+        this.prefetch = Boolean.parseBoolean(SelfTest.property("prefetch", "false"));
+        // G5: потоки рельефа и проверка из свойств стенда; кэш вмещает растр раунда
+        EhConfig.terrainThreads = Integer.parseInt(SelfTest.property("terrainThreads", "" + EhConfig.terrainThreads));
+        EhConfig.terrainVerifyEvery = Integer
+            .parseInt(SelfTest.property("terrainVerifyEvery", "" + EhConfig.terrainVerifyEvery));
+        EhConfig.terrainCacheColumns = Math.max(EhConfig.terrainCacheColumns, (size + 1) * (size + 1) + 64);
     }
+
+    /** G5: перед растром вся его область ставится в пул потоков рельефа */
+    private final boolean prefetch;
 
     /** Измерения стенда; в baseline миксины выключены — только ванильный диапазон */
     static void preInit(boolean baseline) {
@@ -132,6 +144,13 @@ final class WorldgenBench {
                 test.info(sb.toString());
             }
         }
+        if (cps.currentChunkProvider instanceof IParallelTerrain) {
+            test.info("worldgen dim " + dim + " terrain pool: prefetch " + prefetch + ", " + TerrainPool.stats());
+            test.check(
+                "terrain pool dim " + dim + ": no worker failures, columns from the pool equal sequential ones",
+                TerrainPool.failed() == 0 && TerrainPool.verifyMismatches() == 0,
+                TerrainPool.stats());
+        }
         // Итог: минимум и медиана замеренных раундов
         for (String key : measured.get(0)
             .keySet()) {
@@ -165,8 +184,23 @@ final class WorldgenBench {
         GenProfiler.reset();
         int loadedBefore = cps.loadedChunks.size();
 
+        // 0. G5: только рельеф в пуле (без главного потока), другой квадрат того же размера
+        if (prefetch && cps.currentChunkProvider instanceof IParallelTerrain) {
+            long nanos = TerrainPool
+                .measureBatch(world, (IParallelTerrain) cps.currentChunkProvider, ox + 5000, oz, n + 1);
+            m.put("pool_only_ms", ms(nanos) / generated);
+        }
+
         // 1. Генерация растром
         long t0 = System.nanoTime();
+        if (prefetch && cps.currentChunkProvider instanceof IParallelTerrain) {
+            IParallelTerrain terrain = (IParallelTerrain) cps.currentChunkProvider;
+            for (int x = ox; x <= ox + n; x++) {
+                for (int z = oz; z <= oz + n; z++) {
+                    TerrainPool.prefetch(world, terrain, x, z);
+                }
+            }
+        }
         for (int x = ox; x <= ox + n; x++) {
             for (int z = oz; z <= oz + n; z++) {
                 cps.loadChunk(x, z);

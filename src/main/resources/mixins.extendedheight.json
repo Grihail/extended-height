@@ -45,6 +45,7 @@
     "early.profile.MixinProfileChunk",
     "early.profile.MixinProfileChunkProviderServer",
     "early.profile.MixinProfileWorld",
+    "early.guard.MixinWorldThreadGuard",
     "early.SpawnerAnimalsInvoker",
     "early.MixinWorld",
     "early.MixinWorldInfo",

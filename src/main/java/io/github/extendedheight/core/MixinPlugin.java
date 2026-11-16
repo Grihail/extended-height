@@ -39,6 +39,16 @@ public class MixinPlugin implements IMixinConfigPlugin {
         return PROFILE;
     }
 
+    /** Маркер сторожа потоков G5: обращение рабочего потока рельефа к World — исключение */
+    public static final String THREAD_GUARD_FILE = "extendedheight-thread-guard";
+
+    private static final boolean THREAD_GUARD = Boolean.getBoolean("extendedheight.threadGuard")
+        || new File(THREAD_GUARD_FILE).exists();
+
+    public static boolean threadGuard() {
+        return THREAD_GUARD;
+    }
+
     @Override
     public void onLoad(String mixinPackage) {
         if (DISABLED) {
@@ -118,6 +128,9 @@ public class MixinPlugin implements IMixinConfigPlugin {
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
         if (mixinClassName.contains(".early.profile.")) {
             return PROFILE;
+        }
+        if (mixinClassName.contains(".early.guard.")) {
+            return THREAD_GUARD && !DISABLED;
         }
         if (mixinClassName.endsWith(".compat.MixinSpawnerAnimalsHodgepodge")) {
             return !DISABLED && hodgepodgeSpawningPresent();

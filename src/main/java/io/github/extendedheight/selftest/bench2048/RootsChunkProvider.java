@@ -15,12 +15,15 @@ import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.IChunkProvider;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
-import io.github.extendedheight.api.ExtendedChunkPrimer;
 import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.api.gen.ColumnContext;
+import io.github.extendedheight.api.gen.IParallelTerrain;
+import io.github.extendedheight.api.gen.ParallelTerrain;
+import io.github.extendedheight.api.gen.SectionContext;
 
 /** Генератор мира «корни»: рельеф по секциям через SectionWriter, украшение по окнам секций со сдвигом +8 */
-public class RootsChunkProvider implements IChunkProvider {
+public class RootsChunkProvider implements IChunkProvider, IParallelTerrain {
 
     static final BiomeGenBase BIOME = BiomeGenBase.forest;
 
@@ -40,19 +43,24 @@ public class RootsChunkProvider implements IChunkProvider {
 
     @Override
     public Chunk provideChunk(int cx, int cz) {
-        ExtendedChunkPrimer primer = new ExtendedChunkPrimer(world);
-        HeightRange r = primer.range();
-        for (int sy = r.minSection(); sy <= r.maxSection(); sy++) {
-            if (terrain.mayContainBlocks(cx, sy, cz)) {
-                terrain.fillSection(cx, sy, cz, primer.section(sy));
-            }
-        }
+        // G5: тот же путь, что у сервера: колонка из пула потоков или тот же расчёт здесь
+        return ParallelTerrain.provideChunk(world, this, cx, cz);
+    }
+
+    @Override
+    public void generateColumn(ColumnContext ctx) {
         for (int x = 0; x < 16; x++) {
             for (int z = 0; z < 16; z++) {
-                primer.setBiome(x, z, BIOME);
+                ctx.setBiome(x, z, BIOME);
             }
         }
-        return primer.toChunk(world, cx, cz);
+    }
+
+    @Override
+    public void generateSection(SectionContext ctx) {
+        if (terrain.mayContainBlocks(ctx.cx(), ctx.sy(), ctx.cz())) {
+            terrain.fillSection(ctx.cx(), ctx.sy(), ctx.cz(), ctx.writer());
+        }
     }
 
     @Override

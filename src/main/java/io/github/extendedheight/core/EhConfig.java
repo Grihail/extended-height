@@ -57,6 +57,12 @@ public final class EhConfig {
     public static volatile int maxPreparedChunks = 1024;
     /** G4: первичный небесный свет чанка праймера — чистая функция над секциями */
     public static volatile boolean primerPureLight = true;
+    /** G5: потоков рельефа для генераторов IParallelTerrain; -1 — ядра минус 2, 0 — выключено */
+    public static volatile int terrainThreads = -1;
+    /** G5: больше готовых колонок в кэше не держим */
+    public static volatile int terrainCacheColumns = 256;
+    /** G5: каждую N-ю колонку из пула пересчитать последовательно и сравнить; 0 — не проверять */
+    public static volatile int terrainVerifyEvery = 0;
 
     private EhConfig() {}
 
@@ -225,6 +231,29 @@ public final class EhConfig {
             true,
             "ExtendedChunkPrimer: compute the first sky light and height map of a new chunk directly over its "
                 + "sections (bit-identical to generateSkylightMap) instead of block by block through the world.");
+        terrainThreads = c.getInt(
+            "terrainThreads",
+            CATEGORY_GENERATION,
+            -1,
+            -1,
+            64,
+            "Worker threads that compute the terrain of generators built on the parallel terrain API ahead of the "
+                + "player: -1 - CPU cores minus 2 (at least 1), 0 - off (terrain is computed on the server thread).");
+        terrainCacheColumns = c.getInt(
+            "terrainCacheColumns",
+            CATEGORY_GENERATION,
+            256,
+            1,
+            65536,
+            "Columns of terrain computed ahead and kept until the server needs them; older ones are dropped.");
+        terrainVerifyEvery = c.getInt(
+            "terrainVerifyEvery",
+            CATEGORY_GENERATION,
+            0,
+            0,
+            1000000,
+            "Debugging: every N-th column from the worker threads is computed again on the server thread and "
+                + "compared; differences are logged. 0 - off.");
     }
 
     public static boolean isVanillaWorldType(WorldType type) {

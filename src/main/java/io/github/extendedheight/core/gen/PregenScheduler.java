@@ -28,6 +28,7 @@ import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import io.github.extendedheight.ExtendedHeightMod;
 import io.github.extendedheight.api.ExtendedHeight;
+import io.github.extendedheight.api.gen.IParallelTerrain;
 import io.github.extendedheight.core.EhConfig;
 
 /** G2: генерация чанков впереди игроков в свободное время тика; порядок вызовов ванильный, меняется только момент */
@@ -90,6 +91,7 @@ public final class PregenScheduler {
     }
 
     public static void serverStopped() {
+        TerrainPool.shutdown();
         if (instance != null) {
             FMLCommonHandler.instance()
                 .bus()
@@ -206,6 +208,14 @@ public final class PregenScheduler {
         }
         // Дальние первыми снимаются с конца
         Collections.sort(st.queue, (a, b) -> Long.compare(b[0], a[0]));
+        // G5: рельеф всей очереди — в пул потоков сразу, ближние первыми
+        if (cps.currentChunkProvider instanceof IParallelTerrain) {
+            IParallelTerrain terrain = (IParallelTerrain) cps.currentChunkProvider;
+            for (int i = st.queue.size() - 1; i >= 0; i--) {
+                long[] c = st.queue.get(i);
+                TerrainPool.prefetch(world, terrain, (int) c[1], (int) c[2]);
+            }
+        }
     }
 
     /** Генерирует из очереди: начинает чанк, пока не исчерпан бюджет и чанк помещается в остаток тика */

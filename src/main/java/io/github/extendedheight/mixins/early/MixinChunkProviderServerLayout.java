@@ -11,6 +11,8 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
 import io.github.extendedheight.api.ExtendedHeight;
+import io.github.extendedheight.api.gen.IParallelTerrain;
+import io.github.extendedheight.api.gen.ParallelTerrain;
 import io.github.extendedheight.core.SectionLayout;
 
 /** Сгенерированный чанк: секции по ванильным индексам переносятся на свои y до populate */
@@ -30,7 +32,10 @@ public abstract class MixinChunkProviderServerLayout {
         require = 1,
         allow = 1)
     private Chunk eh$normalizeGenerated(IChunkProvider generator, int x, int z) {
-        Chunk chunk = generator.provideChunk(x, z);
+        // G5: рельеф генератора из пула потоков (готовая колонка или тот же расчёт синхронно)
+        Chunk chunk = generator instanceof IParallelTerrain && ExtendedHeight.isExtended(worldObj)
+            ? ParallelTerrain.provideChunk(worldObj, (IParallelTerrain) generator, x, z)
+            : generator.provideChunk(x, z);
         SectionLayout.normalize(chunk, ExtendedHeight.getRange(worldObj));
         return chunk;
     }

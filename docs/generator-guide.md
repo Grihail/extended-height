@@ -291,7 +291,12 @@ public List getPossibleCreatures(EnumCreatureType type, int x, int y, int z) {
   запись в массивы одной секции без вызова на блок и без `World`: `set`/`get`, заливки секции, слоя и столбика,
   признаки «секция пуста» и «верхний непрозрачный блок». Первичный небесный свет колонки праймер считает чистой
   функцией над секциями. Пример — генератор `selftest/bench2048/RootsTerrain`.
-- **G5 `IParallelTerrain`**:
+- **G5 `IParallelTerrain`** (уже есть, экспериментальное: `api/gen/IParallelTerrain`, `ParallelTerrain`; пример —
+  `selftest/bench2048/RootsChunkProvider`). Генератор реализует интерфейс рядом с `IChunkProvider`, а его
+  `provideChunk` возвращает `ParallelTerrain.provideChunk(world, this, cx, cz)`. Сервер берёт готовую колонку из пула
+  потоков (`generation.terrainThreads`, по умолчанию «ядра − 2»), если генерация впереди игрока поставила её заранее,
+  иначе считает тот же код синхронно — результат побитно тот же. Сторож потоков (JVM-свойство
+  `-Dextendedheight.threadGuard=true`) бросает исключение, если рабочий поток трогает `World`.
   - `generateSection(SectionContext)` — одна секция как чистая функция `(сид, cx, sy, cz)`;
   - `generateColumn(ColumnContext)` — биомы колонки и, по желанию, диапазон непустых секций, чтобы библиотека не
     звала генератор для заведомого воздуха.

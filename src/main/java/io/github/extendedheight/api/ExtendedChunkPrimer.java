@@ -25,6 +25,10 @@ public final class ExtendedChunkPrimer {
     private final boolean[] dirty;
     private final SectionWriter[] writers;
     private boolean consumed;
+    /** prepare(): секции готовы, свет и карта высот посчитаны */
+    private boolean prepared;
+    private int[] preparedHeight;
+    private int preparedHeightMin;
 
     /** Праймер для чанков этого мира (его диапазон; небесный свет, если у мира есть небо) */
     public ExtendedChunkPrimer(World world) {
@@ -46,7 +50,7 @@ public final class ExtendedChunkPrimer {
 
     /** Ставит блок; y вне диапазона игнорируется, воздух без секции ничего не выделяет */
     public void setBlock(int x, int y, int z, Block block, int meta) {
-        check();
+        checkWritable();
         if (!range.contains(y)) {
             return;
         }
@@ -101,8 +105,45 @@ public final class ExtendedChunkPrimer {
 
     /** Биом столбца (x, z) чанка: ванильный массив Biomes */
     public void setBiome(int x, int z, BiomeGenBase biome) {
-        check();
+        checkWritable();
         biomes[(z & 15) << 4 | (x & 15)] = (byte) biome.biomeID;
+    }
+
+    /**
+     * Готовит секции и первичный небесный свет без World: можно звать в рабочем потоке. После него запись запрещена,
+     * toChunk только копирует готовое. <b>Экспериментальное API</b> (G5, версия API 1.1.0).
+     */
+    public void prepare() {
+        check();
+        if (prepared) {
+            return;
+        }
+        finishSections();
+        if (!range.isVanilla()) {
+            // Карта высот нового расширенного чанка начинается с minY (MixinChunk)
+            preparedHeight = new int[256];
+            Arrays.fill(preparedHeight, range.minY);
+            preparedHeightMin = ColumnSkylight.compute(sections, range, sky, preparedHeight);
+        }
+        prepared = true;
+    }
+
+    /** Секции готовы: счётчики блоков пересчитаны, опустевшие секции убраны */
+    private void finishSections() {
+        for (int i = 0; i < sections.length; i++) {
+            ExtendedBlockStorage ebs = sections[i];
+            if (ebs == null) {
+                continue;
+            }
+            if (dirty[i]) {
+                ebs.removeInvalidBlocks();
+                dirty[i] = false;
+            }
+            // Опустевшая секция остаётся null, как в ванильных чанках
+            if (ebs.isEmpty()) {
+                sections[i] = null;
+            }
+        }
     }
 
     /** Собирает чанк: секции, биомы, затем generateSkylightMap(); диапазон мира должен совпадать */
@@ -114,26 +155,43 @@ public final class ExtendedChunkPrimer {
                 "Primer range " + range + " does not match the world range " + worldRange);
         }
         consumed = true;
+        if (!prepared) {
+            finishSections();
+        }
         Chunk chunk = new Chunk(world, chunkX, chunkZ);
         ExtendedBlockStorage[] target = chunk.getBlockStorageArray();
-        for (int i = 0; i < sections.length; i++) {
-            ExtendedBlockStorage ebs = sections[i];
-            if (dirty[i] && ebs != null) {
-                ebs.removeInvalidBlocks();
-            }
-            // Опустевшая секция остаётся null, как в ванильных чанках
-            target[i] = ebs == null || ebs.isEmpty() ? null : ebs;
-        }
+        System.arraycopy(sections, 0, target, 0, sections.length);
         System.arraycopy(biomes, 0, chunk.getBiomeArray(), 0, biomes.length);
+        boolean worldSky = !world.provider.hasNoSky;
+        boolean lightReady = prepared && preparedHeight != null && sky == worldSky;
         if (EhConfig.primerPureLight && !range.isVanilla()) {
-            // G4: тот же результат, что generateSkylightMap, без обхода через мир
-            chunk.heightMapMinimum = ColumnSkylight.compute(target, range, !world.provider.hasNoSky, chunk.heightMap);
+            if (lightReady) {
+                System.arraycopy(preparedHeight, 0, chunk.heightMap, 0, 256);
+                chunk.heightMapMinimum = preparedHeightMin;
+            } else {
+                clearSkyIfPrepared(target);
+                // G4: тот же результат, что generateSkylightMap, без обхода через мир
+                chunk.heightMapMinimum = ColumnSkylight.compute(target, range, worldSky, chunk.heightMap);
+            }
             Arrays.fill(chunk.precipitationHeightMap, -999);
             chunk.isModified = true;
         } else {
+            clearSkyIfPrepared(target);
             chunk.generateSkylightMap();
         }
         return chunk;
+    }
+
+    /** Свет, посчитанный в prepare, не годится (ключ или небо поменялись): стираем перед пересчётом */
+    private void clearSkyIfPrepared(ExtendedBlockStorage[] target) {
+        if (!prepared) {
+            return;
+        }
+        for (ExtendedBlockStorage ebs : target) {
+            if (ebs != null && ebs.getSkylightArray() != null) {
+                Arrays.fill(ebs.getSkylightArray().data, (byte) 0);
+            }
+        }
     }
 
     /** Писатель секции: пишет в массивы ExtendedBlockStorage, счётчики — при сборке */
@@ -154,7 +212,7 @@ public final class ExtendedChunkPrimer {
 
         /** Секция для записи блока; null — воздух в невыделенную секцию не пишем */
         private ExtendedBlockStorage target(Block block) {
-            check();
+            checkWritable();
             ExtendedBlockStorage ebs = sections[index];
             if (ebs == null) {
                 if (block == Blocks.air) {
@@ -278,6 +336,14 @@ public final class ExtendedChunkPrimer {
     private void check() {
         if (consumed) {
             throw new IllegalStateException("This primer has already built its chunk");
+        }
+    }
+
+    /** Запись: только до prepare и toChunk */
+    private void checkWritable() {
+        check();
+        if (prepared) {
+            throw new IllegalStateException("This primer is prepared; it can only build its chunk");
         }
     }
 }
