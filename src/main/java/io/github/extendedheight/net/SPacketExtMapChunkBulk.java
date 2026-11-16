@@ -16,8 +16,8 @@ public class SPacketExtMapChunkBulk extends S26PacketMapChunkBulk implements Ext
 
     public int[] xs;
     public int[] zs;
-    public long[] masks;
-    public long[] addMasks;
+    public SectionMask[] masks;
+    public SectionMask[] addMasks;
     /** Несжатые данные всех чанков подряд */
     public byte[] data;
     public boolean sky;
@@ -30,13 +30,13 @@ public class SPacketExtMapChunkBulk extends S26PacketMapChunkBulk implements Ext
         int n = chunks.size();
         xs = new int[n];
         zs = new int[n];
-        masks = new long[n];
-        addMasks = new long[n];
+        masks = new SectionMask[n];
+        addMasks = new SectionMask[n];
         byte[][] parts = new byte[n][];
         int total = 0;
         for (int i = 0; i < n; i++) {
             Chunk chunk = chunks.get(i);
-            ChunkCodec.Extracted e = ChunkCodec.extract(chunk, true, -1L);
+            ChunkCodec.Extracted e = ChunkCodec.extract(chunk, true, SectionMask.all());
             xs[i] = chunk.xPosition;
             zs[i] = chunk.zPosition;
             masks[i] = e.mask;
@@ -82,14 +82,14 @@ public class SPacketExtMapChunkBulk extends S26PacketMapChunkBulk implements Ext
         ChunkCodec.checkLength(rawLength, n);
         xs = new int[n];
         zs = new int[n];
-        masks = new long[n];
-        addMasks = new long[n];
+        masks = new SectionMask[n];
+        addMasks = new SectionMask[n];
         int expected = 0;
         for (int i = 0; i < n; i++) {
             xs[i] = buf.readInt();
             zs[i] = buf.readInt();
-            masks[i] = buf.readLong();
-            addMasks[i] = buf.readLong();
+            masks[i] = SectionMask.read(buf);
+            addMasks[i] = SectionMask.read(buf);
             expected += ChunkCodec.rawLength(masks[i], addMasks[i], sky, true);
         }
         if (expected != rawLength || compressedLength < 0 || compressedLength > buf.readableBytes()) {
@@ -111,8 +111,8 @@ public class SPacketExtMapChunkBulk extends S26PacketMapChunkBulk implements Ext
         for (int i = 0; i < xs.length; i++) {
             buf.writeInt(xs[i]);
             buf.writeInt(zs[i]);
-            buf.writeLong(masks[i]);
-            buf.writeLong(addMasks[i]);
+            masks[i].write(buf);
+            addMasks[i].write(buf);
         }
         buf.writeBytes(c);
     }

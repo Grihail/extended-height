@@ -1,10 +1,12 @@
 package io.github.extendedheight.api;
 
-/** Неизменяемый диапазон высот: minY кратно 16 в -512..0, maxY + 1 кратно 16, maxY >= 255, до 64 секций */
+/** Неизменяемый диапазон высот: minY кратно 16 в -1024..0, maxY + 1 кратно 16, maxY >= 255, до 128 секций */
 public final class HeightRange {
 
-    public static final int MIN_ALLOWED_MIN_Y = -512;
-    public static final int MAX_SECTIONS = 64;
+    /** Наименьший допустимый minY (в 1.0.2 и раньше -512) */
+    public static final int MIN_ALLOWED_MIN_Y = -1024;
+    /** Наибольшее число секций, 2048 блоков (в 1.0.2 и раньше 64); маски секций в сети 128-битные */
+    public static final int MAX_SECTIONS = 128;
 
     public static final HeightRange VANILLA = new HeightRange(0, 255);
 

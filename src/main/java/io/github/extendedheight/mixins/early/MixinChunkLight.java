@@ -17,6 +17,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import io.github.extendedheight.api.HeightRange;
 import io.github.extendedheight.core.IExtendedHeightChunk;
+import io.github.extendedheight.core.gen.BatchedLight;
 
 /** Свет расширенных чанков: методы заменены построчными копиями ванили с реальным y и дном minY */
 @Mixin(Chunk.class)
@@ -56,6 +57,17 @@ public abstract class MixinChunkLight {
 
     @Shadow
     private void updateSkylightNeighborHeight(int x, int z, int fromY, int toY) {}
+
+    @Shadow
+    public boolean isLightPopulated;
+
+    @Shadow
+    private boolean func_150811_f(int x, int z) {
+        return false;
+    }
+
+    @Shadow
+    private void func_150801_a(int side) {}
 
     @Unique
     private HeightRange eh$extendedRange() {
@@ -220,18 +232,70 @@ public abstract class MixinChunkLight {
             }
             if (!foundOpaque && opacity > 0) {
                 foundOpaque = true;
-            } else
-                if (foundOpaque && opacity == 0 && !worldObj.func_147451_t(xPosition * 16 + x, y, zPosition * 16 + z)) {
+            } else if (foundOpaque && opacity == 0) {
+                // G3: в пакете — проверка соседей как у func_147451_t и отложенный небесный свет
+                int batched = BatchedLight.gap(worldObj, xPosition * 16 + x, y, zPosition * 16 + z);
+                if (batched < 0 ? !worldObj.func_147451_t(xPosition * 16 + x, y, zPosition * 16 + z) : batched == 0) {
                     cir.setReturnValue(false);
                     return;
                 }
+            }
         }
         for (; y > minY; --y) {
-            if (getBlock(x, y, z).getLightValue() > 0) {
+            if (getBlock(x, y, z).getLightValue() > 0
+                && !BatchedLight.add(worldObj, xPosition * 16 + x, y, zPosition * 16 + z)) {
                 worldObj.func_147451_t(xPosition * 16 + x, y, zPosition * 16 + z);
             }
         }
         cir.setReturnValue(true);
+    }
+
+    // ---- func_150809_p (заселение света чанка): G3, источники одним пакетом ----
+
+    @Inject(method = "func_150809_p", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    private void eh$populateLight(CallbackInfo ci) {
+        if (eh$extendedRange() == null || !BatchedLight.enabled()) {
+            return;
+        }
+        ci.cancel();
+        BatchedLight.begin(worldObj);
+        try {
+            // Копия ванили; светящиеся блоки второго цикла func_150811_f копятся и светятся в end()
+            isTerrainPopulated = true;
+            isLightPopulated = true;
+            if (!worldObj.provider.hasNoSky) {
+                if (worldObj.checkChunksExist(
+                    xPosition * 16 - 1,
+                    0,
+                    zPosition * 16 - 1,
+                    xPosition * 16 + 1,
+                    63,
+                    zPosition * 16 + 1)) {
+                    for (int i = 0; i < 16; ++i) {
+                        for (int j = 0; j < 16; ++j) {
+                            if (!func_150811_f(i, j)) {
+                                isLightPopulated = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (isLightPopulated) {
+                        ((MixinChunkLight) (Object) worldObj
+                            .getChunkFromBlockCoords(xPosition * 16 - 1, zPosition * 16)).func_150801_a(3);
+                        ((MixinChunkLight) (Object) worldObj
+                            .getChunkFromBlockCoords(xPosition * 16 + 16, zPosition * 16)).func_150801_a(1);
+                        ((MixinChunkLight) (Object) worldObj
+                            .getChunkFromBlockCoords(xPosition * 16, zPosition * 16 - 1)).func_150801_a(0);
+                        ((MixinChunkLight) (Object) worldObj
+                            .getChunkFromBlockCoords(xPosition * 16, zPosition * 16 + 16)).func_150801_a(2);
+                    }
+                } else {
+                    isLightPopulated = false;
+                }
+            }
+        } finally {
+            BatchedLight.end();
+        }
     }
 
     // ---- enqueueRelightChecks ----

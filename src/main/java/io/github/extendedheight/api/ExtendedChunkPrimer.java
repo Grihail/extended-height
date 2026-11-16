@@ -7,7 +7,12 @@ import net.minecraft.init.Blocks;
 import net.minecraft.world.World;
 import net.minecraft.world.biome.BiomeGenBase;
 import net.minecraft.world.chunk.Chunk;
+import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
+
+import io.github.extendedheight.api.gen.SectionWriter;
+import io.github.extendedheight.core.EhConfig;
+import io.github.extendedheight.core.gen.ColumnSkylight;
 
 /** Сборщик одного чанка расширенного мира по реальным y; одноразовый, не потокобезопасный */
 public final class ExtendedChunkPrimer {
@@ -16,6 +21,9 @@ public final class ExtendedChunkPrimer {
     private final boolean sky;
     private final ExtendedBlockStorage[] sections;
     private final byte[] biomes = new byte[256];
+    /** Секции, куда писал SectionWriter: счётчики блоков пересчитываются при сборке */
+    private final boolean[] dirty;
+    private final SectionWriter[] writers;
     private boolean consumed;
 
     /** Праймер для чанков этого мира (его диапазон; небесный свет, если у мира есть небо) */
@@ -27,6 +35,8 @@ public final class ExtendedChunkPrimer {
         this.range = range;
         this.sky = sky;
         this.sections = new ExtendedBlockStorage[range.sectionCount()];
+        this.dirty = new boolean[sections.length];
+        this.writers = new SectionWriter[sections.length];
         Arrays.fill(biomes, (byte) -1); // ваниль: «ещё не задан», его заполнит world chunk manager
     }
 
@@ -73,6 +83,22 @@ public final class ExtendedChunkPrimer {
         return ebs == null ? 0 : ebs.getExtBlockMetadata(x & 15, y & 15, z & 15);
     }
 
+    /**
+     * Писатель прямо в секцию sy (y >> 4) этого праймера; один объект на секцию.
+     * <b>Экспериментальное API</b> (G4, версия API 1.1.0). Можно смешивать с setBlock.
+     */
+    public SectionWriter section(int sy) {
+        int index = sy - range.minSection();
+        if (index < 0 || index >= sections.length) {
+            throw new IllegalArgumentException("Section " + sy + " is outside " + range);
+        }
+        SectionWriter w = writers[index];
+        if (w == null) {
+            w = writers[index] = new Writer(index, sy);
+        }
+        return w;
+    }
+
     /** Биом столбца (x, z) чанка: ванильный массив Biomes */
     public void setBiome(int x, int z, BiomeGenBase biome) {
         check();
@@ -92,12 +118,161 @@ public final class ExtendedChunkPrimer {
         ExtendedBlockStorage[] target = chunk.getBlockStorageArray();
         for (int i = 0; i < sections.length; i++) {
             ExtendedBlockStorage ebs = sections[i];
+            if (dirty[i] && ebs != null) {
+                ebs.removeInvalidBlocks();
+            }
             // Опустевшая секция остаётся null, как в ванильных чанках
             target[i] = ebs == null || ebs.isEmpty() ? null : ebs;
         }
         System.arraycopy(biomes, 0, chunk.getBiomeArray(), 0, biomes.length);
-        chunk.generateSkylightMap();
+        if (EhConfig.primerPureLight && !range.isVanilla()) {
+            // G4: тот же результат, что generateSkylightMap, без обхода через мир
+            chunk.heightMapMinimum = ColumnSkylight.compute(target, range, !world.provider.hasNoSky, chunk.heightMap);
+            Arrays.fill(chunk.precipitationHeightMap, -999);
+            chunk.isModified = true;
+        } else {
+            chunk.generateSkylightMap();
+        }
         return chunk;
+    }
+
+    /** Писатель секции: пишет в массивы ExtendedBlockStorage, счётчики — при сборке */
+    private final class Writer implements SectionWriter {
+
+        private final int index;
+        private final int sy;
+
+        Writer(int index, int sy) {
+            this.index = index;
+            this.sy = sy;
+        }
+
+        @Override
+        public int sectionY() {
+            return sy;
+        }
+
+        /** Секция для записи блока; null — воздух в невыделенную секцию не пишем */
+        private ExtendedBlockStorage target(Block block) {
+            check();
+            ExtendedBlockStorage ebs = sections[index];
+            if (ebs == null) {
+                if (block == Blocks.air) {
+                    return null;
+                }
+                ebs = sections[index] = new ExtendedBlockStorage(sy << 4, sky);
+            }
+            dirty[index] = true;
+            return ebs;
+        }
+
+        @Override
+        public void set(int x, int y, int z, Block block, int meta) {
+            ExtendedBlockStorage ebs = target(block);
+            if (ebs != null) {
+                put(ebs, x, y, z, Block.getIdFromBlock(block), meta);
+            }
+        }
+
+        private void put(ExtendedBlockStorage ebs, int x, int y, int z, int id, int meta) {
+            ebs.getBlockLSBArray()[y << 8 | z << 4 | x] = (byte) id;
+            NibbleArray msb = ebs.getBlockMSBArray();
+            // Как func_150818_a: старшие биты выделяются только для id > 255
+            if (id > 255) {
+                if (msb == null) {
+                    msb = new NibbleArray(4096, 4);
+                    ebs.setBlockMSBArray(msb);
+                }
+                msb.set(x, y, z, id >> 8 & 15);
+            } else if (msb != null) {
+                msb.set(x, y, z, 0);
+            }
+            ebs.getMetadataArray()
+                .set(x, y, z, meta & 15);
+        }
+
+        @Override
+        public Block get(int x, int y, int z) {
+            ExtendedBlockStorage ebs = sections[index];
+            return ebs == null ? Blocks.air : ColumnSkylight.blockAt(ebs, x, y, z);
+        }
+
+        @Override
+        public int getMeta(int x, int y, int z) {
+            ExtendedBlockStorage ebs = sections[index];
+            return ebs == null ? 0 : ebs.getExtBlockMetadata(x, y, z);
+        }
+
+        @Override
+        public void fill(Block block, int meta) {
+            fillRange(block, meta, 0, 4096);
+        }
+
+        @Override
+        public void fillLayer(int y, Block block, int meta) {
+            fillRange(block, meta, y << 8, (y << 8) + 256);
+        }
+
+        /** Заливка индексов [from, to), границы чётные */
+        private void fillRange(Block block, int meta, int from, int to) {
+            ExtendedBlockStorage ebs = target(block);
+            if (ebs == null) {
+                return;
+            }
+            int id = Block.getIdFromBlock(block);
+            Arrays.fill(ebs.getBlockLSBArray(), from, to, (byte) id);
+            NibbleArray msb = ebs.getBlockMSBArray();
+            if (id > 255 && msb == null) {
+                msb = new NibbleArray(4096, 4);
+                ebs.setBlockMSBArray(msb);
+            }
+            if (msb != null) {
+                int hi = id > 255 ? id >> 8 & 15 : 0;
+                Arrays.fill(msb.data, from >> 1, to >> 1, (byte) (hi | hi << 4));
+            }
+            int m = meta & 15;
+            Arrays.fill(ebs.getMetadataArray().data, from >> 1, to >> 1, (byte) (m | m << 4));
+        }
+
+        @Override
+        public void fillColumn(int x, int z, int y0, int y1, Block block, int meta) {
+            ExtendedBlockStorage ebs = target(block);
+            if (ebs == null) {
+                return;
+            }
+            int id = Block.getIdFromBlock(block);
+            for (int y = y0; y <= y1; y++) {
+                put(ebs, x, y, z, id, meta);
+            }
+        }
+
+        @Override
+        public boolean isEmpty() {
+            ExtendedBlockStorage ebs = sections[index];
+            if (ebs == null) {
+                return true;
+            }
+            if (dirty[index]) {
+                ebs.removeInvalidBlocks();
+                dirty[index] = false;
+            }
+            return ebs.isEmpty();
+        }
+
+        @Override
+        public int topOpaque(int x, int z) {
+            ExtendedBlockStorage ebs = sections[index];
+            if (ebs == null) {
+                return -1;
+            }
+            for (int y = 15; y >= 0; y--) {
+                if (ColumnSkylight.blockAt(ebs, x, y, z)
+                    .getLightOpacity() > 0) {
+                    return y;
+                }
+            }
+            return -1;
+        }
     }
 
     private void check() {

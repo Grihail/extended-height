@@ -11,7 +11,7 @@ import io.github.extendedheight.api.HeightRange;
 import io.github.extendedheight.client.ClientPacketHandler;
 import io.github.extendedheight.core.IExtendedHeightChunk;
 
-/** 0x60, расширенный S21: чанк целиком или часть секций; long-маски, minSection для проверки */
+/** 0x60, расширенный S21: чанк целиком или часть секций; 128-битные маски, minSection для проверки */
 public class SPacketExtChunkData extends Packet implements ExtPackets.IExtPacket {
 
     public int x;
@@ -19,15 +19,15 @@ public class SPacketExtChunkData extends Packet implements ExtPackets.IExtPacket
     public boolean full;
     public boolean sky;
     public int minSection;
-    public long mask;
-    public long addMask;
+    public SectionMask mask = new SectionMask();
+    public SectionMask addMask = new SectionMask();
     /** Несжатые данные */
     public byte[] data;
     private byte[] compressed;
 
     public SPacketExtChunkData() {}
 
-    public SPacketExtChunkData(Chunk chunk, boolean full, long requestedMask) {
+    public SPacketExtChunkData(Chunk chunk, boolean full, SectionMask requestedMask) {
         HeightRange range = ((IExtendedHeightChunk) chunk).eh$getRange();
         this.x = chunk.xPosition;
         this.z = chunk.zPosition;
@@ -56,8 +56,8 @@ public class SPacketExtChunkData extends Packet implements ExtPackets.IExtPacket
         full = buf.readBoolean();
         sky = buf.readBoolean();
         minSection = buf.readByte();
-        mask = buf.readLong();
-        addMask = buf.readLong();
+        mask = SectionMask.read(buf);
+        addMask = SectionMask.read(buf);
         int rawLength = buf.readInt();
         int compressedLength = buf.readInt();
         ChunkCodec.checkLength(rawLength, 1);
@@ -78,8 +78,8 @@ public class SPacketExtChunkData extends Packet implements ExtPackets.IExtPacket
         buf.writeBoolean(full);
         buf.writeBoolean(sky);
         buf.writeByte(minSection);
-        buf.writeLong(mask);
-        buf.writeLong(addMask);
+        mask.write(buf);
+        addMask.write(buf);
         buf.writeInt(data.length);
         buf.writeInt(c.length);
         buf.writeBytes(c);
@@ -93,7 +93,7 @@ public class SPacketExtChunkData extends Packet implements ExtPackets.IExtPacket
     @Override
     public String serialize() {
         return String.format(
-            "x=%d, z=%d, full=%b, minSection=%d, mask=%x, add=%x, size=%d",
+            "x=%d, z=%d, full=%b, minSection=%d, mask=%s, add=%s, size=%d",
             x,
             z,
             full,

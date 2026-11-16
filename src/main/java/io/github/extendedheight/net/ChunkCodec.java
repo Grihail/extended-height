@@ -10,7 +10,9 @@ import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
-/** Данные чанков расширенных пакетов: формат S21/S26, но long-маски, бит i — storageArrays[i] */
+import io.github.extendedheight.api.HeightRange;
+
+/** Данные чанков расширенных пакетов: формат S21/S26, но 128-битные маски, бит i — storageArrays[i] */
 public final class ChunkCodec {
 
     /** Наибольший кадр, который принимает ванильный декодер (длина varint 21 бит) */
@@ -20,8 +22,8 @@ public final class ChunkCodec {
     public static final int BIOME_BYTES = 256;
     /** Заголовок S26: id + short count + int сжатая длина + int исходная + sky + minSection */
     public static final int BULK_HEADER_BYTES = 3 + 2 + 4 + 4 + 1 + 1;
-    /** На чанк в S26: int x + int z + long маска + long маска Add */
-    public static final int BULK_PER_CHUNK_BYTES = 24;
+    /** На чанк в S26: int x + int z + маска + маска Add */
+    public static final int BULK_PER_CHUNK_BYTES = 4 + 4 + 2 * SectionMask.WIRE_BYTES;
     /** Ванильный S26 шлёт не больше стольких чанков; расширенный — тоже */
     public static final int VANILLA_BULK_CHUNKS = 5;
 
@@ -31,8 +33,8 @@ public final class ChunkCodec {
         return sky ? 4096 + 3 * 2048 : 4096 + 2 * 2048;
     }
 
-    public static int rawLength(long mask, long addMask, boolean sky, boolean full) {
-        return Long.bitCount(mask) * sectionBytes(sky) + Long.bitCount(addMask) * 2048 + (full ? BIOME_BYTES : 0);
+    public static int rawLength(SectionMask mask, SectionMask addMask, boolean sky, boolean full) {
+        return mask.bitCount() * sectionBytes(sky) + addMask.bitCount() * 2048 + (full ? BIOME_BYTES : 0);
     }
 
     /** Верхняя граница вывода zlib для несжимаемых данных */
@@ -56,13 +58,13 @@ public final class ChunkCodec {
 
     public static final class Extracted {
 
-        public long mask;
-        public long addMask;
+        public final SectionMask mask = new SectionMask();
+        public final SectionMask addMask = new SectionMask();
         public byte[] data;
     }
 
-    /** Серверная копия S21PacketChunkData.func_149269_a с long-масками */
-    public static Extracted extract(Chunk chunk, boolean full, long requestedMask) {
+    /** Серверная копия S21PacketChunkData.func_149269_a со 128-битными масками */
+    public static Extracted extract(Chunk chunk, boolean full, SectionMask requestedMask) {
         ExtendedBlockStorage[] s = chunk.getBlockStorageArray();
         boolean sky = !chunk.worldObj.provider.hasNoSky;
         if (full) {
@@ -70,41 +72,41 @@ public final class ChunkCodec {
         }
         Extracted e = new Extracted();
         for (int i = 0; i < s.length; i++) {
-            if (s[i] != null && (!full || !s[i].isEmpty()) && (requestedMask & 1L << i) != 0) {
-                e.mask |= 1L << i;
+            if (s[i] != null && (!full || !s[i].isEmpty()) && requestedMask.get(i)) {
+                e.mask.set(i);
                 if (s[i].getBlockMSBArray() != null) {
-                    e.addMask |= 1L << i;
+                    e.addMask.set(i);
                 }
             }
         }
         byte[] out = new byte[rawLength(e.mask, e.addMask, sky, full)];
         int p = 0;
         for (int i = 0; i < s.length; i++) {
-            if ((e.mask & 1L << i) != 0) {
+            if (e.mask.get(i)) {
                 byte[] lsb = s[i].getBlockLSBArray();
                 System.arraycopy(lsb, 0, out, p, lsb.length);
                 p += lsb.length;
             }
         }
         for (int i = 0; i < s.length; i++) {
-            if ((e.mask & 1L << i) != 0) {
+            if (e.mask.get(i)) {
                 p = copy(s[i].getMetadataArray(), out, p);
             }
         }
         for (int i = 0; i < s.length; i++) {
-            if ((e.mask & 1L << i) != 0) {
+            if (e.mask.get(i)) {
                 p = copy(s[i].getBlocklightArray(), out, p);
             }
         }
         if (sky) {
             for (int i = 0; i < s.length; i++) {
-                if ((e.mask & 1L << i) != 0) {
+                if (e.mask.get(i)) {
                     p = copy(s[i].getSkylightArray(), out, p);
                 }
             }
         }
         for (int i = 0; i < s.length; i++) {
-            if ((e.addMask & 1L << i) != 0) {
+            if (e.addMask.get(i)) {
                 p = copy(s[i].getBlockMSBArray(), out, p);
             }
         }
@@ -171,7 +173,7 @@ public final class ChunkCodec {
 
     /** Предел длин из сети: самый большой чанк допустимого диапазона */
     public static void checkLength(int rawLength, int chunks) throws IOException {
-        long max = ((long) WORST_SECTION_BYTES * 64 + BIOME_BYTES) * Math.max(1, chunks);
+        long max = ((long) WORST_SECTION_BYTES * HeightRange.MAX_SECTIONS + BIOME_BYTES) * Math.max(1, chunks);
         if (rawLength < 0 || rawLength > max) {
             throw new IOException("Bad chunk data length " + rawLength);
         }

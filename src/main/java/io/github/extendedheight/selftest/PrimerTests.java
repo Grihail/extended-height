@@ -1,5 +1,9 @@
 package io.github.extendedheight.selftest;
 
+import java.util.Arrays;
+import java.util.Random;
+
+import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
 import net.minecraft.world.EnumSkyBlock;
 import net.minecraft.world.WorldServer;
@@ -9,6 +13,8 @@ import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
 import io.github.extendedheight.api.ExtendedChunkPrimer;
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.api.gen.SectionWriter;
+import io.github.extendedheight.core.EhConfig;
 
 /** Шаг 4 плана: тесты ExtendedChunkPrimer в фазе write */
 final class PrimerTests {
@@ -98,5 +104,166 @@ final class PrimerTests {
             "primer: reuse after toChunk and a world of another range are refused",
             reuse && mismatch,
             reuse + " / " + mismatch);
+        sectionWriter(report, ext);
+    }
+
+    private static final Block[] PALETTE = { Blocks.air, Blocks.stone, Blocks.dirt, Blocks.grass, Blocks.glass,
+        Blocks.leaves, Blocks.water, Blocks.glowstone, Blocks.wool, Blocks.ice };
+
+    /** G4: SectionWriter + чистый свет побитно равны setBlock + generateSkylightMap */
+    static void sectionWriter(SelfTest report, WorldServer world) {
+        boolean pure = EhConfig.primerPureLight;
+        int chunks = 0, diffs = 0;
+        String first = "";
+        try {
+            for (int seed = 1; seed <= 6; seed++) {
+                EhConfig.primerPureLight = false;
+                ExtendedChunkPrimer a = new ExtendedChunkPrimer(world);
+                EhConfig.primerPureLight = true;
+                ExtendedChunkPrimer b = new ExtendedChunkPrimer(world);
+                script(a, b, new Random(seed * 7919L), seed);
+                EhConfig.primerPureLight = false;
+                Chunk ca = a.toChunk(world, 3000 + seed, 3000);
+                EhConfig.primerPureLight = true;
+                Chunk cb = b.toChunk(world, 3000 + seed, 3000);
+                String d = diff(ca, cb);
+                chunks++;
+                if (d != null) {
+                    diffs++;
+                    if (first.isEmpty()) {
+                        first = "seed " + seed + ": " + d;
+                    }
+                }
+            }
+        } finally {
+            EhConfig.primerPureLight = pure;
+        }
+        report.check(
+            "primer G4: SectionWriter + pure sky light equal setBlock + generateSkylightMap bit for bit",
+            diffs == 0,
+            chunks + " chunks, " + diffs + " differ " + first);
+
+        ExtendedChunkPrimer p = new ExtendedChunkPrimer(world);
+        HeightRange range = p.range();
+        int sy = range.minSection() + 2;
+        SectionWriter w = p.section(sy);
+        boolean emptyAtStart = w.isEmpty();
+        w.set(1, 2, 3, Blocks.air);
+        boolean airAllocatesNothing = w.isEmpty();
+        w.fillColumn(4, 4, 0, 9, Blocks.glass, 0);
+        w.set(4, 5, 4, Blocks.stone, 3);
+        int top = w.topOpaque(4, 4), none = w.topOpaque(0, 0);
+        w.set(4, 5, 4, Blocks.air);
+        int topAfter = w.topOpaque(4, 4);
+        boolean notEmpty = !w.isEmpty();
+        w.fill(Blocks.air, 0);
+        report.check(
+            "primer G4: SectionWriter isEmpty / topOpaque / get / fill",
+            emptyAtStart && airAllocatesNothing
+                && top == 5
+                && none == -1
+                && topAfter == -1
+                && notEmpty
+                && w.isEmpty()
+                && w.baseY() == sy << 4
+                && p.section(sy) == w,
+            emptyAtStart + " " + airAllocatesNothing + " " + top + " " + none + " " + topAfter + " " + notEmpty);
+    }
+
+    /** Одни и те же операции: в a через setBlock, в b через SectionWriter */
+    private static void script(ExtendedChunkPrimer a, ExtendedChunkPrimer b, Random r, int seed) {
+        HeightRange range = a.range();
+        int sections = range.sectionCount();
+        for (int op = 0; op < 400; op++) {
+            int sy = range.minSection() + r.nextInt(sections);
+            Block block = PALETTE[r.nextInt(PALETTE.length)];
+            int meta = r.nextInt(16);
+            SectionWriter w = b.section(sy);
+            int kind = r.nextInt(10);
+            if (kind == 0) {
+                for (int y = 0; y < 16; y++) {
+                    for (int z = 0; z < 16; z++) {
+                        for (int x = 0; x < 16; x++) {
+                            a.setBlock(x, (sy << 4) + y, z, block, meta);
+                        }
+                    }
+                }
+                w.fill(block, meta);
+            } else if (kind <= 2) {
+                int y = r.nextInt(16);
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        a.setBlock(x, (sy << 4) + y, z, block, meta);
+                    }
+                }
+                w.fillLayer(y, block, meta);
+            } else if (kind <= 5) {
+                int x = r.nextInt(16), z = r.nextInt(16), y0 = r.nextInt(16), y1 = y0 + r.nextInt(16 - y0);
+                for (int y = y0; y <= y1; y++) {
+                    a.setBlock(x, (sy << 4) + y, z, block, meta);
+                }
+                w.fillColumn(x, z, y0, y1, block, meta);
+            } else {
+                for (int n = 0; n < 40; n++) {
+                    int x = r.nextInt(16), y = r.nextInt(16), z = r.nextInt(16);
+                    a.setBlock(x, (sy << 4) + y, z, block, meta);
+                    w.set(x, y, z, block, meta);
+                }
+            }
+        }
+        // Смешанная запись: setBlock поверх писателя в b
+        if (seed % 2 == 0) {
+            for (int n = 0; n < 200; n++) {
+                int x = r.nextInt(16), y = range.minY + r.nextInt(range.maxY - range.minY + 1), z = r.nextInt(16);
+                Block block = PALETTE[r.nextInt(PALETTE.length)];
+                a.setBlock(x, y, z, block, 1);
+                b.setBlock(x, y, z, block, 1);
+            }
+        }
+    }
+
+    /** Первое расхождение чанков или null */
+    private static String diff(Chunk a, Chunk b) {
+        ExtendedBlockStorage[] sa = a.getBlockStorageArray(), sb = b.getBlockStorageArray();
+        for (int i = 0; i < sa.length; i++) {
+            if ((sa[i] == null) != (sb[i] == null)) {
+                return "section " + i + " presence";
+            }
+            if (sa[i] == null) {
+                continue;
+            }
+            if (sa[i].getYLocation() != sb[i].getYLocation() || sa[i].isEmpty() != sb[i].isEmpty()) {
+                return "section " + i + " y/empty";
+            }
+            if (!Arrays.equals(sa[i].getBlockLSBArray(), sb[i].getBlockLSBArray())) {
+                return "section " + i + " blocks";
+            }
+            if ((sa[i].getBlockMSBArray() == null) != (sb[i].getBlockMSBArray() == null)) {
+                return "section " + i + " msb presence";
+            }
+            if (!Arrays.equals(sa[i].getMetadataArray().data, sb[i].getMetadataArray().data)) {
+                return "section " + i + " meta";
+            }
+            if (!Arrays.equals(sa[i].getBlocklightArray().data, sb[i].getBlocklightArray().data)) {
+                return "section " + i + " block light";
+            }
+            if (sa[i].getSkylightArray() != null
+                && !Arrays.equals(sa[i].getSkylightArray().data, sb[i].getSkylightArray().data)) {
+                return "section " + i + " sky light";
+            }
+        }
+        if (!Arrays.equals(a.heightMap, b.heightMap)) {
+            return "height map";
+        }
+        if (a.heightMapMinimum != b.heightMapMinimum) {
+            return "height map minimum " + a.heightMapMinimum + " / " + b.heightMapMinimum;
+        }
+        if (!Arrays.equals(a.precipitationHeightMap, b.precipitationHeightMap)) {
+            return "precipitation map";
+        }
+        if (!Arrays.equals(a.getBiomeArray(), b.getBiomeArray())) {
+            return "biomes";
+        }
+        return null;
     }
 }

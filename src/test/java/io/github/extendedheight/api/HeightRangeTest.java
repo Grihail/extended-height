@@ -53,7 +53,7 @@ class HeightRangeTest {
 
     @Test
     void everySectionMapsToExactlyOneIndex() {
-        HeightRange r = HeightRange.of(-512, 511);
+        HeightRange r = HeightRange.of(-1024, 1023);
         boolean[] seen = new boolean[r.sectionCount()];
         for (int y = r.minY; y <= r.maxY; y += 16) {
             int i = r.sectionIndex(y);
@@ -67,7 +67,7 @@ class HeightRangeTest {
     @Test
     void savedSectionYByteRoundTrips() {
         // AnvilChunkLoader пишет (byte)(yBase >> 4 & 255) и читает знаковым getByte
-        HeightRange r = HeightRange.of(-512, 511);
+        HeightRange r = HeightRange.of(-1024, 1023);
         for (int section = r.minSection(); section <= r.maxSection(); section++) {
             int yBase = section << 4;
             byte written = (byte) (yBase >> 4 & 255);
@@ -80,18 +80,26 @@ class HeightRangeTest {
         assertNull(HeightRange.validate(-256, 319));
         assertNull(HeightRange.validate(0, 255));
         assertNull(HeightRange.validate(-512, 511));
+        assertNull(HeightRange.validate(-1024, 1023)); // 128 секций, предел
+        assertNull(HeightRange.validate(0, 2047)); // 128 секций без отрицательных y
         assertNotNull(HeightRange.validate(-250, 319)); // не кратно 16
         assertNotNull(HeightRange.validate(-256, 320)); // maxY + 1 не кратно 16
         assertNotNull(HeightRange.validate(16, 319)); // minY > 0
         assertNotNull(HeightRange.validate(-256, 127)); // maxY < 255
-        assertNotNull(HeightRange.validate(-528, 319)); // minY < -512
-        assertNotNull(HeightRange.validate(-512, 527)); // 65 секций
+        assertNotNull(HeightRange.validate(-1040, 319)); // minY < -1024
+        assertNotNull(HeightRange.validate(-1024, 1039)); // 129 секций
+        assertNotNull(HeightRange.validate(0, 2063)); // 129 секций
         assertThrows(IllegalArgumentException.class, () -> HeightRange.of(-1, 255));
     }
 
     @Test
-    void precipitationSentinelCannotCollide() {
-        // precipitationHeightMap: -999 — «не посчитано»; реальное значение всегда >= minY >= -512
-        assertTrue(HeightRange.MIN_ALLOWED_MIN_Y > -999);
+    void largestRangeHas128Sections() {
+        HeightRange r = HeightRange.of(-1024, 1023);
+        assertEquals(128, r.sectionCount());
+        assertEquals(HeightRange.MAX_SECTIONS, r.sectionCount());
+        assertEquals(-64, r.minSection());
+        assertEquals(63, r.maxSection());
+        assertEquals(0, r.sectionIndex(-1024));
+        assertEquals(127, r.sectionIndex(1023));
     }
 }

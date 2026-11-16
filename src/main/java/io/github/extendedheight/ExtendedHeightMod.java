@@ -12,12 +12,15 @@ import cpw.mods.fml.common.Mod;
 import cpw.mods.fml.common.event.FMLLoadCompleteEvent;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 import cpw.mods.fml.common.event.FMLServerStartedEvent;
+import cpw.mods.fml.common.event.FMLServerStoppedEvent;
 import cpw.mods.fml.common.network.NetworkCheckHandler;
 import cpw.mods.fml.relauncher.Side;
 import io.github.extendedheight.client.ClientRanges;
 import io.github.extendedheight.core.EhConfig;
 import io.github.extendedheight.core.MixinPlugin;
+import io.github.extendedheight.core.gen.PregenScheduler;
 import io.github.extendedheight.net.ExtPackets;
+import io.github.extendedheight.selftest.FlightBench;
 import io.github.extendedheight.selftest.SelfTest;
 import io.github.extendedheight.selftest.VanillaS21Injector;
 import io.github.extendedheight.selftest.WorldTypeExtendedTest;
@@ -44,6 +47,10 @@ public class ExtendedHeightMod {
             EhConfig.registerVanillaWorldTypes();
             if (SelfTest.isActive()) {
                 WorldTypeExtendedTest.register();
+                // Стенд полёта: тип мира ehbench2048
+                if ("flight".equals(SelfTest.phase())) {
+                    FlightBench.registerWorldType();
+                }
             }
             if (event.getSide()
                 .isClient()) {
@@ -65,10 +72,18 @@ public class ExtendedHeightMod {
     @Mod.EventHandler
     public void serverStarted(FMLServerStartedEvent event) {
         VanillaS21Injector.registerIfEnabled();
+        if (!MixinPlugin.mixinsDisabled()) {
+            PregenScheduler.serverStarting();
+        }
         // В клиентской фазе это встроенный сервер тестового мира: тест ведёт клиентская часть
         if (SelfTest.isActive() && !SelfTest.isClientPhase()) {
             SelfTest.serverStarted(MinecraftServer.getServer());
         }
+    }
+
+    @Mod.EventHandler
+    public void serverStopped(FMLServerStoppedEvent event) {
+        PregenScheduler.serverStopped();
     }
 
     /** Рукопожатие FML (5.13): серверу с модом нужен клиент той же версии; клиент с модом заходит и на ванильные */

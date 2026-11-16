@@ -257,6 +257,10 @@ public final class ClientSelfTest {
             ChunkCodec.maxChunksPerBulk(64) == 2,
             ChunkCodec.maxChunksPerBulk(64));
         report.check(
+            "S26 chunk limit for 128 sections = 1 (5.A)",
+            ChunkCodec.maxChunksPerBulk(128) == 1,
+            ChunkCodec.maxChunksPerBulk(128));
+        report.check(
             "S26 chunk limit for 16 sections = vanilla 5",
             ChunkCodec.maxChunksPerBulk(16) == 5,
             ChunkCodec.maxChunksPerBulk(16));

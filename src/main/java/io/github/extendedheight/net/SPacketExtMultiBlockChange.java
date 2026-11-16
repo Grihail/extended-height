@@ -8,6 +8,7 @@ import net.minecraft.network.Packet;
 import net.minecraft.network.PacketBuffer;
 import net.minecraft.world.chunk.Chunk;
 
+import io.github.extendedheight.api.HeightRange;
 import io.github.extendedheight.client.ClientPacketHandler;
 
 /** 0x62, расширенный S22: изменения блоков чанка с полным y */
@@ -65,7 +66,7 @@ public class SPacketExtMultiBlockChange extends Packet implements ExtPackets.IEx
         chunkX = buf.readInt();
         chunkZ = buf.readInt();
         int n = buf.readVarIntFromBuffer();
-        if (n < 0 || n > 16 * 16 * 1024) {
+        if (n < 0 || n > 16 * 16 * 16 * HeightRange.MAX_SECTIONS) {
             throw new IOException("Bad multi block change size " + n);
         }
         xz = new byte[n];

@@ -1,8 +1,10 @@
-# Самотест ExtendedHeight: фазы baseline/vanilla-mod/write/verify/client-audit/net в dev и obf; -Env -NoClient -Phase
+﻿# Самотест ExtendedHeight: фазы baseline/vanilla-mod/write/verify/client-audit/net в dev и obf; -Env -NoClient -Phase
+# -Quick: только baseline и vanilla-mod (побайтная ванильность) — для работы над генерацией, без проверок высоты
 
 param(
     [ValidateSet('dev', 'obf', 'both')] [string]$Env = 'both',
     [switch]$NoClient,
+    [switch]$Quick,
     [ValidateSet('', 'baseline', 'vanilla-mod', 'write', 'verify', 'client-audit', 'net')] [string]$Phase = ''
 )
 
@@ -153,7 +155,7 @@ foreach ($e in $envs) {
     $envBase = Join-Path $base $e
     New-Item -ItemType Directory -Force $envBase | Out-Null
     $snapBaseline = Join-Path $envBase 'snapshot-baseline'
-    $run = { param($p) -not $Phase -or $Phase -eq $p }
+    $run = { param($p) (-not $Phase -or $Phase -eq $p) -and (-not $Quick -or $p -eq 'baseline' -or $p -eq 'vanilla-mod') }
     if (& $run 'baseline') {
         if (Test-Path $snapBaseline) { Remove-Item -Recurse -Force $snapBaseline }
         $results["$e baseline"] = Invoke-Phase $e $serverTask 'baseline' 'baseline' @{ snapshot = $snapBaseline } $true $true $true

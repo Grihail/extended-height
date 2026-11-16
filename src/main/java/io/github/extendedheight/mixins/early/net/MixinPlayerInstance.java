@@ -23,8 +23,9 @@ import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.api.HeightRange;
 import io.github.extendedheight.net.SPacketExtChunkData;
 import io.github.extendedheight.net.SPacketExtMultiBlockChange;
+import io.github.extendedheight.net.SectionMask;
 
-/** Пакеты изменений блоков чанка (5.3): в расширенных мирах int-позиции и long-маска */
+/** Пакеты изменений блоков чанка (5.3): в расширенных мирах int-позиции и 128-битная маска */
 @Mixin(targets = "net.minecraft.server.management.PlayerManager$PlayerInstance")
 public abstract class MixinPlayerInstance {
 
@@ -48,7 +49,7 @@ public abstract class MixinPlayerInstance {
     @Unique
     private int[] eh$positions;
     @Unique
-    private long eh$sectionMask;
+    private SectionMask eh$sectionMask;
 
     @Inject(
         method = "<init>(Lnet/minecraft/server/management/PlayerManager;II)V",
@@ -61,6 +62,7 @@ public abstract class MixinPlayerInstance {
             eh$range = range;
             eh$manager = manager;
             eh$positions = new int[64];
+            eh$sectionMask = new SectionMask();
         }
     }
 
@@ -79,7 +81,7 @@ public abstract class MixinPlayerInstance {
             ((PlayerManagerAccessor) eh$manager).eh$getChunkWatcherWithPlayers()
                 .add(this);
         }
-        eh$sectionMask |= 1L << range.sectionIndex(y);
+        eh$sectionMask.set(range.sectionIndex(y));
         int packed = SPacketExtMultiBlockChange.pack(x, y, z, range.minY);
         for (int i = 0; i < numberOfTilesToUpdate; i++) {
             if (eh$positions[i] == packed) {
@@ -119,7 +121,7 @@ public abstract class MixinPlayerInstance {
         } else {
             Chunk chunk = world.getChunkFromChunkCoords(chunkLocation.chunkXPos, chunkLocation.chunkZPos);
             if (count >= ForgeModContainer.clumpingThreshold) {
-                sendToAllPlayersWatchingChunk(new SPacketExtChunkData(chunk, false, eh$sectionMask));
+                sendToAllPlayersWatchingChunk(new SPacketExtChunkData(chunk, false, eh$sectionMask.copy()));
             } else {
                 sendToAllPlayersWatchingChunk(new SPacketExtMultiBlockChange(chunk, eh$positions, count, range.minY));
             }
@@ -136,6 +138,6 @@ public abstract class MixinPlayerInstance {
             }
         }
         numberOfTilesToUpdate = 0;
-        eh$sectionMask = 0;
+        eh$sectionMask.clear();
     }
 }

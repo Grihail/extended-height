@@ -143,8 +143,8 @@ public final class ExtPackets {
             // Любой мод может отправить ванильный S21 — для расширенного мира он заменяется
             if (S21_SWAP && handler instanceof NetHandlerPlayServer && packet instanceof IVanillaChunkPacket) {
                 IVanillaChunkPacket p = (IVanillaChunkPacket) packet;
-                long mask = extendedMask(p.eh$isFull(), p.eh$getFlags());
-                if (p.eh$getChunk() != null && mask != 0L) {
+                SectionMask mask = extendedMask(p.eh$isFull(), p.eh$getFlags());
+                if (p.eh$getChunk() != null && !mask.isEmpty()) {
                     packet = new SPacketExtChunkData(p.eh$getChunk(), p.eh$isFull(), mask);
                     VANILLA_CHUNK_SWAPS.incrementAndGet();
                 }
@@ -192,14 +192,14 @@ public final class ExtPackets {
     public static final java.util.concurrent.atomic.AtomicInteger VANILLA_CHUNK_SWAPS = new java.util.concurrent.atomic.AtomicInteger();
 
     /** Расширенная маска секций для ванильного S21 по flags */
-    public static long extendedMask(boolean full, int flags) {
+    public static SectionMask extendedMask(boolean full, int flags) {
         if (flags == 0) {
-            return 0L;
+            return new SectionMask();
         }
         if (full && (flags & 0xFFFF) == 0xFFFF) {
-            return -1L;
+            return SectionMask.all();
         }
-        return flags & 0xFFFFFFFFL;
+        return new SectionMask(flags & 0xFFFFFFFFL, 0L);
     }
 
     /** Маркер расширенных пакетов (круговая проверка самотеста) */

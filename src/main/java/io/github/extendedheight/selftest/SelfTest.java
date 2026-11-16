@@ -72,10 +72,13 @@ public final class SelfTest {
         return config() != null;
     }
 
-    /** Фазы под управлением клиента: client-audit, net-client, net-nomod и compat */
+    /** Фазы под управлением клиента: client-audit, net-client, net-nomod, compat и flight */
     public static boolean isClientPhase() {
         String p = phase();
-        return "client-audit".equals(p) || "net-client".equals(p) || "net-nomod".equals(p) || "compat".equals(p);
+        return "client-audit".equals(p) || "net-client".equals(p)
+            || "net-nomod".equals(p)
+            || "compat".equals(p)
+            || "flight".equals(p);
     }
 
     /** Фаза net-nomod: клиент скрывает мод в рукопожатии FML */
@@ -104,9 +107,18 @@ public final class SelfTest {
         return config;
     }
 
+    /** Свойство из extendedheight-selftest.properties */
+    static String property(String key, String fallback) {
+        return config() == null ? fallback : config().getProperty(key, fallback);
+    }
+
     /** Вызывается в pre-init: регистрирует тестовые измерения; позднее — только в verify */
     public static void preInit() {
         String phase = phase();
+        if ("worldgen".equals(phase) || "worldgen-baseline".equals(phase)) {
+            WorldgenBench.preInit("worldgen-baseline".equals(phase));
+            return;
+        }
         if (!"write".equals(phase) && !"verify".equals(phase)) {
             return;
         }
@@ -130,6 +142,18 @@ public final class SelfTest {
             Throwable error = MixinAudit.run();
             test.check("mixin audit (all targets found, all injections applied)", error == null, error);
             NetServerSelfTest.start(test, server);
+            return;
+        }
+        if ("route".equals(phase())) {
+            // Ждёт бота; отчёт и остановку делает RouteBench
+            test.environment();
+            try {
+                RouteBench.start(test, server);
+            } catch (IOException e) {
+                test.fail("route start", e.toString());
+                test.writeReport();
+                server.initiateShutdown();
+            }
             return;
         }
         try {
@@ -158,6 +182,8 @@ public final class SelfTest {
                 Integer.parseInt(config().getProperty("waitSeconds", "90")),
                 Integer.parseInt(config().getProperty("shots", "3")),
                 Long.parseLong(config().getProperty("seed", "20261018")));
+        } else if ("flight".equals(phase())) {
+            FlightBench.start(test);
         } else if (phase().startsWith("net-")) {
             NetClientSelfTest.start(test, config().getProperty("server"), "net-nomod".equals(phase()));
         } else {
@@ -175,9 +201,14 @@ public final class SelfTest {
         environment();
         if (!MixinPlugin.mixinsDisabled()) {
             Throwable error = MixinAudit.run();
-            check("mixin audit (all targets found, all injections applied)", error == null, error);
-            if (error != null) {
-                ExtendedHeightMod.LOG.error("Mixin audit failed", error);
+            if (error != null && (phase.startsWith("worldgen") || "census".equals(phase))) {
+                // На сервере сборки аудит падает на клиентских миксинах чужих модов: только сведения
+                log("mixin audit (other mods included): " + error);
+            } else {
+                check("mixin audit (all targets found, all injections applied)", error == null, error);
+                if (error != null) {
+                    ExtendedHeightMod.LOG.error("Mixin audit failed", error);
+                }
             }
         }
         switch (phase) {
@@ -210,6 +241,24 @@ public final class SelfTest {
                 checkLevelDat();
                 benchOverworld();
                 benchExtended();
+                break;
+            case "worldgen":
+            case "worldgen-baseline":
+                boolean modded = server.worldServerForDimension(0) instanceof IExtendedHeightWorld;
+                check(
+                    "mixins " + ("worldgen-baseline".equals(phase) ? "absent" : "applied") + " to World",
+                    modded != "worldgen-baseline".equals(phase),
+                    modded);
+                new WorldgenBench(this, server).run("worldgen-baseline".equals(phase));
+                break;
+            case "census":
+                // Сначала генерация 3x3 с populate: события создают свои списки подписчиков
+                for (int x = 200; x < 203; x++) {
+                    for (int z = 200; z < 203; z++) {
+                        server.worldServerForDimension(0).theChunkProviderServer.loadChunk(x, z);
+                    }
+                }
+                new GenCensus(this).run();
                 break;
             case "verify":
                 verifyExtended();
@@ -628,13 +677,32 @@ public final class SelfTest {
 
     // ---- отчёт ----
 
+    void benchLine(String line) {
+        add("BENCH " + line);
+    }
+
+    /** Строка отчёта; в фазе flight сразу в лог и в файл .partial: долгий прогон может упасть до конца */
+    private void add(String line) {
+        lines.add(line);
+        if (!"flight".equals(phase)) {
+            return;
+        }
+        ExtendedHeightMod.LOG.info("[selftest] {}", line);
+        String path = config().getProperty("result", "selftest-result.txt") + ".partial";
+        try (PrintWriter out = new PrintWriter(new java.io.FileOutputStream(path, true), true)) {
+            out.println(line);
+        } catch (IOException e) {
+            ExtendedHeightMod.LOG.error("Cannot append the partial self-test report", e);
+        }
+    }
+
     void info(String message) {
         log(message);
     }
 
     void check(String name, boolean ok, Object actual) {
         if (ok) {
-            lines.add("PASS " + name);
+            add("PASS " + name);
         } else {
             fail(name, String.valueOf(actual));
         }
@@ -642,11 +710,11 @@ public final class SelfTest {
 
     private void fail(String name, String actual) {
         failed = true;
-        lines.add("FAIL " + name + " (actual: " + actual + ")");
+        add("FAIL " + name + " (actual: " + actual + ")");
     }
 
     private void log(String message) {
-        lines.add("INFO " + message);
+        add("INFO " + message);
     }
 
     void writeReport() {
@@ -659,7 +727,8 @@ public final class SelfTest {
         } catch (IOException e) {
             ExtendedHeightMod.LOG.error("Cannot write self-test report", e);
         }
-        for (String line : lines) {
+        // В фазе flight строки уже в логе
+        for (String line : "flight".equals(phase) ? lines.subList(lines.size() - 1, lines.size()) : lines) {
             ExtendedHeightMod.LOG.info("[selftest] {}", line);
         }
     }

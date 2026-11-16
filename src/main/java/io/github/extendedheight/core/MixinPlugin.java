@@ -29,11 +29,25 @@ public class MixinPlugin implements IMixinConfigPlugin {
         return DISABLED;
     }
 
+    /** Маркер профайлера генерации: миксины profile применяются, в том числе в baseline */
+    public static final String PROFILE_FILE = "extendedheight-profile-worldgen";
+
+    private static final boolean PROFILE = Boolean.getBoolean("extendedheight.profileWorldgen")
+        || new File(PROFILE_FILE).exists();
+
+    public static boolean profileWorldgen() {
+        return PROFILE;
+    }
+
     @Override
     public void onLoad(String mixinPackage) {
         if (DISABLED) {
             LogManager.getLogger("extendedheight")
                 .warn("ExtendedHeight mixins are DISABLED (self-test baseline mode)");
+        }
+        if (PROFILE) {
+            LogManager.getLogger("extendedheight")
+                .warn("ExtendedHeight world generation profiler is ON (profile mixins applied)");
         }
     }
 
@@ -102,6 +116,9 @@ public class MixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (mixinClassName.contains(".early.profile.")) {
+            return PROFILE;
+        }
         if (mixinClassName.endsWith(".compat.MixinSpawnerAnimalsHodgepodge")) {
             return !DISABLED && hodgepodgeSpawningPresent();
         }

@@ -66,6 +66,11 @@ if (ehWorkDir) {
             workingDir = project.file(ehWorkDir)
             // Маленькие тестовые миры: малая куча, чтобы самотест выживал на загруженной машине
             maxHeapSize = project.findProperty("ehHeap") ?: (name.contains("Client") ? "1536m" : "1024m")
+            // Стенд worldgen: -PehJvmArgs="-XX:StartFlightRecording=..." (аргументы через пробел)
+            def ehJvmArgs = project.findProperty("ehJvmArgs")
+            if (ehJvmArgs) {
+                jvmArgs(ehJvmArgs.toString().trim().split(/\s+/) as List)
+            }
         }
     }
     // Obf-запуски грузят моды из <workingDir>/mods; prepareObfModsFolder кладёт туда reobf-jar мода и UniMixins

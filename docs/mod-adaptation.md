@@ -34,13 +34,15 @@ static int minY(World world) {
 | `y < 0`, `y > 255`, `posY > 0` как граница мира | `ExtendedHeight.getMinY(world)` / `getMaxY(world)` |
 | `(int) posY` — ниже 0 даёт блок выше | `MathHelper.floor_double(posY)` |
 | `chunk.getBlockStorageArray()[y >> 4]` | `[ExtendedHeight.getRange(world).sectionIndex(y)]` |
-| y байтом или `short`-маской секций в своих пакетах | `int` y, `long`-маска |
+| y байтом или `short`-маской секций в своих пакетах | `int` y, 128-битная маска (два `long`) |
 | `getBiomeGenForCoords(x, z)` там, где y известен | `ExtendedHeight.getBiome(world, x, y, z)` |
 | `IWorldGenerator` (руды, постройки) | генерирует только в 0…255; для остального диапазона — свой проход |
 
 ## Генератор мира
 
-Пример полного генератора — тип мира самотеста `extendedtest` (`selftest/WorldTypeExtendedTest`).
+Подробное руководство — [generator-guide.md](generator-guide.md): скелет, рельеф и украшение, биомы, стоимость шагов,
+подготовка к многопоточному API, проверка. Пример полного генератора — тип мира самотеста `extendedtest`
+(`selftest/WorldTypeExtendedTest`).
 
 ### Диапазон
 

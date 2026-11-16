@@ -53,7 +53,7 @@ public final class ClientPacketHandler {
             return;
         }
         if (p.full) {
-            if (p.mask == 0) {
+            if (p.mask.isEmpty()) {
                 world.doPreChunk(p.x, p.z, false);
                 return;
             }

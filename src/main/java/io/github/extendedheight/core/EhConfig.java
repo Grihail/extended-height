@@ -16,12 +16,13 @@ public final class EhConfig {
 
     public static final String CATEGORY_WORLD = "world";
     public static final String CATEGORY_VOID = "void";
+    public static final String CATEGORY_GENERATION = "generation";
     public static final int DEFAULT_MIN_Y = -256;
     public static final int DEFAULT_MAX_HEIGHT = 512;
     private static final WorldType[] VANILLA_WORLD_TYPES = { WorldType.DEFAULT, WorldType.FLAT, WorldType.LARGE_BIOMES,
         WorldType.AMPLIFIED, WorldType.DEFAULT_1_1 };
-    /** Версия формата конфига; 2: voidFog auto/off/on, voidParticleIntensity — множитель */
-    public static final int CONFIG_VERSION = 2;
+    /** Версия формата конфига; 2: voidFog auto/off/on, voidParticleIntensity — множитель; 3: категория generation */
+    public static final int CONFIG_VERSION = 3;
 
     public enum FogSetting {
         /** Решает мир (без своего выбора — тумана нет) */
@@ -41,6 +42,21 @@ public final class EhConfig {
     public static volatile boolean vanillaWorldVoidFog = true;
     /** Диапазон новых ванильных миров; {@link HeightRange#VANILLA}, если в конфиге 0..255 */
     public static volatile HeightRange vanillaWorldRange = HeightRange.of(DEFAULT_MIN_Y, DEFAULT_MAX_HEIGHT - 1);
+
+    /** G2: генерация впереди игроков в свободное время тика; только расширенные измерения (решение В8) */
+    public static volatile boolean pregenAhead = true;
+    /** G2: кольцо чанков за дальностью прорисовки, которое готовится заранее */
+    public static volatile int pregenRadius = 3;
+    /** G2: упреждение по скорости игрока, секунд */
+    public static volatile double pregenLookaheadSeconds = 3.0D;
+    /** G2: бюджет генерации заранее на тик, мс (не больше остатка до 50 мс) */
+    public static volatile int tickBudgetMs = 10;
+    /** G3: свет светящихся блоков при заселении света чанка одним пакетом (lightEngine = batched) */
+    public static volatile boolean batchedEmitterLight = false;
+    /** G2: больше подготовленных и никем не видимых чанков не держим */
+    public static volatile int maxPreparedChunks = 1024;
+    /** G4: первичный небесный свет чанка праймера — чистая функция над секциями */
+    public static volatile boolean primerPureLight = true;
 
     private EhConfig() {}
 
@@ -64,15 +80,15 @@ public final class EhConfig {
                 CATEGORY_WORLD,
                 "minY",
                 DEFAULT_MIN_Y,
-                "Lowest y where blocks can be placed. Multiple of 16, -512..0. Default " + DEFAULT_MIN_Y
+                "Lowest y where blocks can be placed. Multiple of 16, -1024..0. Default " + DEFAULT_MIN_Y
                     + ", vanilla 1.7.10: 0.")
             .getInt();
         int maxHeight = c.get(
             CATEGORY_WORLD,
             "maxHeight",
             DEFAULT_MAX_HEIGHT,
-            "Build height limit: blocks can be placed below this y. Multiple of 16, at least 256, at most 64 sections "
-                + "(1024 blocks) together with minY. Default "
+            "Build height limit: blocks can be placed below this y. Multiple of 16, at least 256, at most 128 sections "
+                + "(2048 blocks) together with minY. Default "
                 + DEFAULT_MAX_HEIGHT
                 + ", vanilla 1.7.10: 256.")
             .getInt();
@@ -144,11 +160,71 @@ public final class EhConfig {
                 + "y 0 the fog closes in to a few blocks in survival (blindness); false - no darkening. voidFog = off "
                 + "switches it off too.");
 
+        loadGeneration(c);
+
         c.get(Configuration.CATEGORY_GENERAL, "configVersion", 1)
             .set(CONFIG_VERSION);
         if (c.hasChanged()) {
             c.save();
         }
+    }
+
+    private static void loadGeneration(Configuration c) {
+        c.setCategoryComment(
+            CATEGORY_GENERATION,
+            "World generation speed-ups (server), only in extended dimensions: vanilla-height worlds always run "
+                + "vanilla code. They change when chunks are generated, not what is generated.");
+        pregenAhead = c.getBoolean(
+            "pregenAhead",
+            CATEGORY_GENERATION,
+            true,
+            "Generate chunks ahead of moving players in the spare time of server ticks, so that walking or flying into "
+                + "new terrain does not stall the tick. Turns itself off when Hodgepodge throttleChunkGeneration is on.");
+        pregenRadius = c.getInt(
+            "pregenRadius",
+            CATEGORY_GENERATION,
+            3,
+            0,
+            16,
+            "Chunks beyond the view distance that are prepared ahead.");
+        pregenLookaheadSeconds = c.getFloat(
+            "pregenLookaheadSeconds",
+            CATEGORY_GENERATION,
+            3.0F,
+            0.0F,
+            20.0F,
+            "How far ahead along the player's movement to prepare chunks, in seconds of movement.");
+        tickBudgetMs = c.getInt(
+            "tickBudgetMs",
+            CATEGORY_GENERATION,
+            10,
+            1,
+            45,
+            "Time per tick for generating ahead, in milliseconds; never more than what is left of the 50 ms tick.");
+        maxPreparedChunks = c.getInt(
+            "maxPreparedChunks",
+            CATEGORY_GENERATION,
+            1024,
+            0,
+            65536,
+            "Prepared chunks that no player sees yet are kept up to this number; the rest are saved and unloaded.");
+        String engine = c
+            .getString(
+                "lightEngine",
+                CATEGORY_GENERATION,
+                "vanilla",
+                "Light of new chunks: vanilla - block by block, as in vanilla; batched - the light of glowing blocks "
+                    + "(lava, glowstone) is spread in one pass per chunk instead of one pass per block.",
+                new String[] { "vanilla", "batched" })
+            .trim()
+            .toLowerCase(Locale.ROOT);
+        batchedEmitterLight = "batched".equals(engine);
+        primerPureLight = c.getBoolean(
+            "primerPureLight",
+            CATEGORY_GENERATION,
+            true,
+            "ExtendedChunkPrimer: compute the first sky light and height map of a new chunk directly over its "
+                + "sections (bit-identical to generateSkylightMap) instead of block by block through the world.");
     }
 
     public static boolean isVanillaWorldType(WorldType type) {
@@ -162,7 +238,10 @@ public final class EhConfig {
 
     /** Регистрирует {@link #vanillaWorldRange} для ванильных типов миров; не в самотесте, кроме стенда compat */
     public static void registerVanillaWorldTypes() {
-        if (vanillaWorldRange.isVanilla() || SelfTest.isActive() && !"compat".equals(SelfTest.phase())) {
+        // Стенды compat, worldgen и route меряют мир как в игре: высота ванильных типов из конфига
+        String phase = SelfTest.phase();
+        if (vanillaWorldRange.isVanilla()
+            || SelfTest.isActive() && !"compat".equals(phase) && !"worldgen".equals(phase) && !"route".equals(phase)) {
             return;
         }
         for (WorldType type : VANILLA_WORLD_TYPES) {

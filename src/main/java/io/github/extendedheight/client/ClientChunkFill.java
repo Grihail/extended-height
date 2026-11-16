@@ -12,14 +12,16 @@ import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.net.SectionMask;
 
-/** Порт клиентского Chunk.fillChunk для расширенных пакетов: long-маски, бит i — storageArrays[i] */
+/** Порт клиентского Chunk.fillChunk для расширенных пакетов: 128-битные маски, бит i — storageArrays[i] */
 public final class ClientChunkFill {
 
     private ClientChunkFill() {}
 
     @SuppressWarnings("unchecked")
-    public static void fill(Chunk chunk, byte[] data, int k, long mask, long addMask, boolean full, HeightRange range) {
+    public static void fill(Chunk chunk, byte[] data, int k, SectionMask mask, SectionMask addMask, boolean full,
+        HeightRange range) {
         for (Object o : chunk.chunkTileEntityMap.values()) {
             TileEntity te = (TileEntity) o;
             te.updateContainingBlockInfo();
@@ -32,7 +34,7 @@ public final class ClientChunkFill {
         int minSection = range.minSection();
 
         for (int l = 0; l < s.length; ++l) {
-            if ((mask & 1L << l) != 0) {
+            if (mask.get(l)) {
                 if (s[l] == null) {
                     s[l] = new ExtendedBlockStorage(l + minSection << 4, sky);
                 }
@@ -44,24 +46,24 @@ public final class ClientChunkFill {
             }
         }
         for (int l = 0; l < s.length; ++l) {
-            if ((mask & 1L << l) != 0 && s[l] != null) {
+            if (mask.get(l) && s[l] != null) {
                 k = copy(data, k, s[l].getMetadataArray());
             }
         }
         for (int l = 0; l < s.length; ++l) {
-            if ((mask & 1L << l) != 0 && s[l] != null) {
+            if (mask.get(l) && s[l] != null) {
                 k = copy(data, k, s[l].getBlocklightArray());
             }
         }
         if (sky) {
             for (int l = 0; l < s.length; ++l) {
-                if ((mask & 1L << l) != 0 && s[l] != null) {
+                if (mask.get(l) && s[l] != null) {
                     k = copy(data, k, s[l].getSkylightArray());
                 }
             }
         }
         for (int l = 0; l < s.length; ++l) {
-            if ((addMask & 1L << l) != 0) {
+            if (addMask.get(l)) {
                 if (s[l] == null) {
                     k += 2048;
                 } else {
@@ -80,7 +82,7 @@ public final class ClientChunkFill {
             System.arraycopy(data, k, biomes, 0, biomes.length);
         }
         for (int l = 0; l < s.length; ++l) {
-            if (s[l] != null && (mask & 1L << l) != 0) {
+            if (s[l] != null && mask.get(l)) {
                 s[l].removeInvalidBlocks();
             }
         }
@@ -117,10 +119,10 @@ public final class ClientChunkFill {
      * расширенных пакетах заменяет этот класс, и без этого шага такие тайлы под Angelica не появлялись вовсе
      * (портал Края пропадал после смены измерения или перезахода).
      */
-    private static void createTileEntities(Chunk chunk, ExtendedBlockStorage[] s, long mask) {
+    private static void createTileEntities(Chunk chunk, ExtendedBlockStorage[] s, SectionMask mask) {
         for (int l = 0; l < s.length; ++l) {
             ExtendedBlockStorage st = s[l];
-            if ((mask & 1L << l) == 0 || st == null || st.isEmpty()) {
+            if (!mask.get(l) || st == null || st.isEmpty()) {
                 continue;
             }
             int baseY = st.getYLocation();

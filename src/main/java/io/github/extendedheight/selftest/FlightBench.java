@@ -1,0 +1,918 @@
+package io.github.extendedheight.selftest;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.PrintWriter;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicIntegerArray;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.EntityClientPlayerMP;
+import net.minecraft.client.gui.GuiMainMenu;
+import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.init.Blocks;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.integrated.IntegratedServer;
+import net.minecraft.util.ChatComponentText;
+import net.minecraft.world.World;
+import net.minecraft.world.WorldServer;
+import net.minecraft.world.WorldSettings;
+import net.minecraft.world.WorldType;
+import net.minecraft.world.chunk.Chunk;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.world.ChunkEvent;
+
+import org.lwjgl.opengl.Display;
+
+import cpw.mods.fml.common.FMLCommonHandler;
+import cpw.mods.fml.common.eventhandler.SubscribeEvent;
+import cpw.mods.fml.common.gameevent.TickEvent;
+import io.github.extendedheight.ExtendedHeightMod;
+import io.github.extendedheight.api.ExtendedHeight;
+import io.github.extendedheight.core.EhConfig;
+import io.github.extendedheight.core.GenProfiler;
+import io.github.extendedheight.core.MixinPlugin;
+import io.github.extendedheight.core.gen.PregenScheduler;
+import io.github.extendedheight.net.ExtPackets;
+import io.github.extendedheight.selftest.bench2048.RootsWorldType;
+
+/** Фаза flight: одиночный мир ehbench2048, полёт по отрезкам в новых областях, замер тиков сервера и кадров */
+public final class FlightBench {
+
+    private static final int SETTLE_TICKS = 100;
+    private static final int WORLD_TIMEOUT_TICKS = 20 * 300;
+    /** Готовность мира: столько тиков сервера после входа и чанков у клиента */
+    private static final int READY_SERVER_TICKS = 40;
+    private static final int READY_CLIENT_CHUNKS = 9;
+    /** Расстояние между областями отрезков, блоков */
+    private static final double AREA_STEP = 4096;
+    private static final double AREA_BASE = 16384.5;
+    /** Допуск расхождения клиента и сервера в конце отрезка, блоков */
+    private static final double FOLLOW_TOLERANCE = 32;
+    private static final int MAX_LONG_TICKS = 300;
+
+    private static WorldType worldType;
+
+    /** Отрезок маршрута: направление, скорость и длительность */
+    private static final class Segment {
+
+        final int index;
+        final String name;
+        final double dx, dy, dz, speed;
+        final double startX, startY, startZ;
+        final float yaw, pitch;
+        final int moveTicks;
+
+        Segment(int index, String name, double dx, double dy, double dz, double speed, double startY, int moveTicks,
+            float yaw, float pitch) {
+            this.index = index;
+            this.name = name;
+            this.dx = dx;
+            this.dy = dy;
+            this.dz = dz;
+            this.speed = speed;
+            this.startX = AREA_BASE + index * AREA_STEP;
+            this.startY = startY;
+            this.startZ = AREA_BASE;
+            this.moveTicks = moveTicks;
+            this.yaw = yaw;
+            this.pitch = pitch;
+        }
+
+        double x(int t) {
+            return startX + dx * speed / 20.0 * t;
+        }
+
+        double y(int t) {
+            return startY + dy * speed / 20.0 * t;
+        }
+
+        double z(int t) {
+            return startZ + dz * speed / 20.0 * t;
+        }
+    }
+
+    private enum State {
+        WAIT_MENU,
+        WAIT_WORLD,
+        WARM,
+        MOVE,
+        DONE
+    }
+
+    private final SelfTest report;
+    private final int minY, maxY;
+    private final List<Segment> segments = new ArrayList<>();
+    private final int warmTicks;
+    private final int viewDistance;
+    private final long seed;
+    private final int sectionCount;
+    private final ConcurrentLinkedQueue<Runnable> serverTasks = new ConcurrentLinkedQueue<>();
+
+    private volatile State state = State.WAIT_MENU;
+    private int ticks, stateTicks;
+    private int segIndex;
+    private int moveTick;
+    /** Метка фазы для серверного потока: отрезок * 2 + (1 — движение), -1 — вне замера */
+    private volatile int phaseTag = -1;
+
+    // ---- данные серверного потока ----
+    private long tickStart;
+    private int serverTagAtStart = -1;
+    private long[][] stagesAtStart;
+    private final AtomicInteger loadsThisTick = new AtomicInteger();
+    private volatile double serverX, serverY, serverZ;
+    private volatile boolean serverHasPlayer;
+    /** Тики: {метка, мс, x, y, z, загрузок} */
+    private final ConcurrentLinkedQueue<double[]> serverTicks = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<String> longTicks = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger longTickCount = new AtomicInteger();
+    /** Все завершённые тики сервера, для диагностики зависания */
+    private final AtomicInteger serverTickCount = new AtomicInteger();
+    /** Сервер внутри тика и начало этого тика: для замера зависания */
+    private volatile boolean inTick;
+    private volatile long tickStartShared;
+    private final AtomicInteger serverLoadsTotal = new AtomicInteger();
+    private final AtomicInteger clientLoadsTotal = new AtomicInteger();
+    private long launchNanos;
+    private long joinNanos;
+    private int ticksAtJoin = -1;
+    private final int readyTimeoutTicks;
+
+    // ---- данные клиентского потока ----
+    private long lastFrame;
+    /** Кадры: {метка, мс} */
+    private final List<double[]> frames = new ArrayList<>();
+    private final AtomicIntegerArray serverLoads;
+    private final AtomicIntegerArray clientLoads;
+    private long[][] stagesAtMove;
+    private final List<double[]> totalsTicks = new ArrayList<>();
+    private boolean done;
+
+    private FlightBench(SelfTest report) {
+        this.report = report;
+        this.minY = Integer.parseInt(SelfTest.property("flightMinY", "-1024"));
+        this.maxY = Integer.parseInt(SelfTest.property("flightMaxY", "1023"));
+        this.sectionCount = (maxY - minY + 1) >> 4;
+        this.warmTicks = 20 * Integer.parseInt(SelfTest.property("warmSeconds", "15"));
+        this.viewDistance = Integer.parseInt(SelfTest.property("viewDistance", "8"));
+        this.seed = Long.parseLong(SelfTest.property("seed", "20261018"));
+        this.readyTimeoutTicks = 20 * Integer.parseInt(SelfTest.property("readyTimeoutSeconds", "600"));
+        int segTicks = 20 * Integer.parseInt(SelfTest.property("segmentSeconds", "30"));
+        int vertMax = 20 * Integer.parseInt(SelfTest.property("verticalMaxSeconds", "300"));
+        double flightY = Double.parseDouble(SelfTest.property("flightY", "0"));
+        double top = maxY - 8, bottom = minY + 8;
+        double d = Math.sqrt(0.5);
+        Set<String> filter = new HashSet<>();
+        for (String s : SelfTest.property("segments", "")
+            .split(",")) {
+            if (!s.trim()
+                .isEmpty()) {
+                filter.add(s.trim());
+            }
+        }
+        // Все отрезки с постоянными индексами: фильтр не меняет их области
+        Segment[] all = { new Segment(0, "px10", 1, 0, 0, 10.9, flightY, segTicks, -90, 0),
+            new Segment(1, "px21", 1, 0, 0, 21.6, flightY, segTicks, -90, 0),
+            new Segment(2, "nz10", 0, 0, -1, 10.9, flightY, segTicks, 180, 0),
+            new Segment(3, "nz21", 0, 0, -1, 21.6, flightY, segTicks, 180, 0),
+            new Segment(4, "diag10", d, 0, d, 10.9, flightY, segTicks, -45, 0),
+            new Segment(5, "diag21", d, 0, d, 21.6, flightY, segTicks, -45, 0),
+            new Segment(6, "down21", 0, -1, 0, 21.6, top, verticalTicks(top - bottom, 21.6, vertMax), 0, 90),
+            new Segment(7, "up10", 0, 1, 0, 10.9, bottom, verticalTicks(top - bottom, 10.9, vertMax), 0, -90) };
+        for (Segment s : all) {
+            if (filter.isEmpty() || filter.contains(s.name)) {
+                segments.add(s);
+            }
+        }
+        this.serverLoads = new AtomicIntegerArray(all.length * 2);
+        this.clientLoads = new AtomicIntegerArray(all.length * 2);
+    }
+
+    private static int verticalTicks(double distance, double speed, int maxTicks) {
+        int t = (int) Math.ceil(distance / speed * 20);
+        return maxTicks > 0 ? Math.min(t, maxTicks) : t;
+    }
+
+    /** Pre-init: тип мира ehbench2048 с высотой из свойств */
+    public static void registerWorldType() {
+        int min = Integer.parseInt(SelfTest.property("flightMinY", "-1024"));
+        int max = Integer.parseInt(SelfTest.property("flightMaxY", "1023"));
+        worldType = RootsWorldType.register(min, max);
+    }
+
+    static void start(SelfTest report) {
+        Minecraft mc = Minecraft.getMinecraft();
+        mc.gameSettings.pauseOnLostFocus = false;
+        FlightBench bench = new FlightBench(report);
+        bench.applyVariants(mc);
+        FMLCommonHandler.instance()
+            .bus()
+            .register(bench);
+        MinecraftForge.EVENT_BUS.register(bench);
+    }
+
+    /** Варианты замера: ускорения генерации и настройки клиента */
+    private void applyVariants(Minecraft mc) {
+        String pregen = SelfTest.property("pregen", "");
+        if (!pregen.isEmpty()) {
+            EhConfig.pregenAhead = Boolean.parseBoolean(pregen);
+        }
+        String light = SelfTest.property("lightEngine", "");
+        if (!light.isEmpty()) {
+            EhConfig.batchedEmitterLight = "batched".equals(light);
+        }
+        mc.gameSettings.renderDistanceChunks = viewDistance;
+        mc.gameSettings.limitFramerate = Integer.parseInt(SelfTest.property("fpsLimit", "260"));
+        mc.gameSettings.enableVsync = Boolean.parseBoolean(SelfTest.property("vsync", "false"));
+        Display.setVSyncEnabled(mc.gameSettings.enableVsync);
+        StringBuilder names = new StringBuilder();
+        for (Segment s : segments) {
+            names.append(' ')
+                .append(s.name)
+                .append('(')
+                .append(s.moveTicks / 20)
+                .append("s)");
+        }
+        report.info(
+            String.format(
+                Locale.ROOT,
+                "flight: world type %s %d..%d (%d sections), seed %d, view distance %d, pregen %s, light %s, profiler %s",
+                worldType == null ? "MISSING" : worldType.getWorldTypeName(),
+                minY,
+                maxY,
+                sectionCount,
+                seed,
+                viewDistance,
+                EhConfig.pregenAhead ? "ON" : "off",
+                EhConfig.batchedEmitterLight ? "batched" : "vanilla",
+                MixinPlugin.profileWorldgen() ? "ON" : "off"));
+        report.info(
+            String.format(
+                Locale.ROOT,
+                "flight: warm %d s, segments%s; fps limit %d, vsync %s, max heap %d MB, java %s",
+                warmTicks / 20,
+                names,
+                mc.gameSettings.limitFramerate,
+                mc.gameSettings.enableVsync,
+                Runtime.getRuntime()
+                    .maxMemory() >> 20,
+                System.getProperty("java.version")));
+    }
+
+    // ---- серверный поток ----
+
+    @SubscribeEvent
+    public void onServerTick(TickEvent.ServerTickEvent event) {
+        MinecraftServer server = MinecraftServer.getServer();
+        if (event.phase == TickEvent.Phase.START) {
+            tickStart = System.nanoTime();
+            tickStartShared = tickStart;
+            inTick = true;
+            serverTagAtStart = phaseTag;
+            loadsThisTick.set(0);
+            if (MixinPlugin.profileWorldgen() && serverTagAtStart >= 0) {
+                stagesAtStart = GenProfiler.snapshot();
+            }
+            // Сквозь камень: иначе сервер вернёт игрока назад («moved wrongly» по столкновению)
+            if (server != null) {
+                for (Object o : server.getConfigurationManager().playerEntityList) {
+                    EntityPlayerMP p = (EntityPlayerMP) o;
+                    p.noClip = state == State.WARM || state == State.MOVE;
+                    p.capabilities.isFlying = true;
+                }
+            }
+            return;
+        }
+        inTick = false;
+        serverTickCount.incrementAndGet();
+        Runnable task;
+        while ((task = serverTasks.poll()) != null) {
+            task.run();
+        }
+        if (server != null && !server.getConfigurationManager().playerEntityList.isEmpty()) {
+            EntityPlayerMP p = (EntityPlayerMP) server.getConfigurationManager().playerEntityList.get(0);
+            serverX = p.posX;
+            serverY = p.posY;
+            serverZ = p.posZ;
+            serverHasPlayer = true;
+        }
+        int tag = serverTagAtStart;
+        if (tag < 0) {
+            return;
+        }
+        double ms = (System.nanoTime() - tickStart) / 1e6;
+        int loads = loadsThisTick.get();
+        serverTicks.add(new double[] { tag, ms, serverX, serverY, serverZ, loads });
+        if (ms > 100 && longTickCount.incrementAndGet() <= MAX_LONG_TICKS) {
+            // Длинный тик: собственное время этапов профайлера за этот тик
+            StringBuilder sb = new StringBuilder(
+                String.format(
+                    Locale.ROOT,
+                    "%s %s %.1f ms, chunk loads %d, y %.0f:",
+                    segmentName(tag),
+                    tag % 2 == 1 ? "move" : "warm",
+                    ms,
+                    loads,
+                    serverY));
+            if (stagesAtStart != null) {
+                long[][] now = GenProfiler.snapshot();
+                GenProfiler.Stage[] stages = GenProfiler.Stage.values();
+                for (int i = 0; i < stages.length; i++) {
+                    double d = (now[i][0] - stagesAtStart[i][0]) / 1e6;
+                    long c = now[i][1] - stagesAtStart[i][1];
+                    if (d >= 0.5) {
+                        sb.append(String.format(Locale.ROOT, " %s=%.1f(%d)", stages[i].name(), d, c));
+                    }
+                }
+            }
+            longTicks.add(sb.toString());
+        }
+    }
+
+    @SubscribeEvent
+    public void onChunkLoad(ChunkEvent.Load event) {
+        int tag = phaseTag;
+        if (event.world.provider.dimensionId != 0) {
+            return;
+        }
+        if (event.world.isRemote) {
+            clientLoadsTotal.incrementAndGet();
+            if (tag >= 0) {
+                clientLoads.incrementAndGet(tag);
+            }
+        } else {
+            loadsThisTick.incrementAndGet();
+            serverLoadsTotal.incrementAndGet();
+            if (tag >= 0) {
+                serverLoads.incrementAndGet(tag);
+            }
+        }
+    }
+
+    // ---- клиентский поток ----
+
+    @SubscribeEvent
+    public void onRenderTick(TickEvent.RenderTickEvent event) {
+        if (event.phase != TickEvent.Phase.START) {
+            return;
+        }
+        long now = System.nanoTime();
+        int tag = phaseTag;
+        if (lastFrame != 0 && tag >= 0) {
+            frames.add(new double[] { tag, (now - lastFrame) / 1e6 });
+        }
+        lastFrame = now;
+    }
+
+    @SubscribeEvent
+    public void onClientTick(TickEvent.ClientTickEvent event) {
+        if (done) {
+            return;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (event.phase == TickEvent.Phase.START) {
+            // Позиция до обновления игрока: пакет движения этого тика несёт её на сервер
+            if ((state == State.WARM || state == State.MOVE) && mc.thePlayer != null) {
+                Segment s = segments.get(segIndex);
+                int t = state == State.MOVE ? moveTick : 0;
+                place(mc.thePlayer, s.x(t), s.y(t), s.z(t), s.yaw, s.pitch);
+            }
+            return;
+        }
+        ticks++;
+        stateTicks++;
+        try {
+            step(mc);
+        } catch (Throwable t) {
+            ExtendedHeightMod.LOG.error("Flight bench crashed in state {}", state, t);
+            report.check("flight " + state + " without exception", false, t);
+            finish(mc);
+        }
+    }
+
+    private static void place(EntityClientPlayerMP p, double x, double y, double z, float yaw, float pitch) {
+        p.noClip = true;
+        p.capabilities.isFlying = true;
+        p.onGround = false;
+        p.motionX = p.motionY = p.motionZ = 0;
+        p.fallDistance = 0;
+        p.setPositionAndRotation(x, y, z, yaw, pitch);
+        p.prevPosX = p.lastTickPosX = x;
+        p.prevPosY = p.lastTickPosY = y;
+        p.prevPosZ = p.lastTickPosZ = z;
+    }
+
+    private void step(Minecraft mc) {
+        switch (state) {
+            case WAIT_MENU:
+                if (mc.currentScreen == null || ticks < 20) {
+                    return;
+                }
+                if (worldType == null) {
+                    report.check("flight: world type ehbench2048 registered", false, "null");
+                    finish(mc);
+                    return;
+                }
+                report.info("flight: opening a creative " + worldType.getWorldTypeName() + " world");
+                // До вызова: он ждёт запуска сервера вместе с подготовкой спавна
+                launchNanos = System.nanoTime();
+                mc.launchIntegratedServer(
+                    "eh-flight-" + System.currentTimeMillis(),
+                    "eh-flight",
+                    new WorldSettings(seed, WorldSettings.GameType.CREATIVE, false, false, worldType));
+                report.info(
+                    String.format(
+                        Locale.ROOT,
+                        "flight spawn: integrated server started (spawn area prepared) in %.1f s",
+                        (System.nanoTime() - launchNanos) / 1e9));
+                setState(State.WAIT_WORLD);
+                return;
+            case WAIT_WORLD:
+                if (stateTicks > WORLD_TIMEOUT_TICKS) {
+                    report.check("flight: world loaded within 300 s", false, "timeout");
+                    finish(mc);
+                    return;
+                }
+                if (mc.theWorld == null || mc.thePlayer == null
+                    || mc.getIntegratedServer() == null
+                    || !serverHasPlayer) {
+                    return;
+                }
+                if (ticksAtJoin < 0) {
+                    // Подготовка области спавна идёт до входа игрока: её длительность — отдельный замер
+                    joinNanos = System.nanoTime();
+                    ticksAtJoin = serverTickCount.get();
+                    report.info(
+                        String.format(
+                            Locale.ROOT,
+                            "flight spawn: player joined %.1f s after launch, server chunks %d",
+                            (joinNanos - launchNanos) / 1e9,
+                            serverChunks(mc)));
+                    stateTicks = 0;
+                }
+                int clientChunks = mc.theWorld.getChunkProvider()
+                    .getLoadedChunkCount();
+                boolean ready = stateTicks >= SETTLE_TICKS && clientChunks >= READY_CLIENT_CHUNKS
+                    && serverTickCount.get() - ticksAtJoin >= READY_SERVER_TICKS;
+                if (stateTicks % 100 == 0 && stateTicks > 0) {
+                    diag(mc, "spawn wait " + stateTicks / 20 + "s");
+                }
+                if (!ready && stateTicks < readyTimeoutTicks) {
+                    return;
+                }
+                report.benchLine(
+                    String.format(
+                        Locale.ROOT,
+                        "flight spawn ready join_s=%.1f ready_after_join_s=%.1f ready=%d server_ticks=%d server_chunks=%d client_chunks=%d",
+                        (joinNanos - launchNanos) / 1e9,
+                        (System.nanoTime() - joinNanos) / 1e9,
+                        ready ? 1 : 0,
+                        serverTickCount.get() - ticksAtJoin,
+                        serverChunks(mc),
+                        clientChunks));
+                diag(mc, "spawn ready");
+                report.check("flight: world loaded, player in the world", true, null);
+                report.info(
+                    "flight: client world range " + ExtendedHeight.getRange(mc.theWorld)
+                        + ", server view distance "
+                        + mc.getIntegratedServer()
+                            .getConfigurationManager()
+                            .getViewDistance());
+                if (segments.isEmpty()) {
+                    report.check("flight: segments selected", false, "none");
+                    finish(mc);
+                    return;
+                }
+                beginSegment(mc, 0);
+                return;
+            case WARM:
+                if (stateTicks < warmTicks) {
+                    return;
+                }
+                diag(mc, segments.get(segIndex).name + " warm end");
+                stagesAtMove = GenProfiler.snapshot();
+                moveTick = 0;
+                setState(State.MOVE);
+                phaseTag = segments.get(segIndex).index * 2 + 1;
+                chat(mc, "flight " + segments.get(segIndex).name + ": moving");
+                return;
+            case MOVE:
+                moveTick++;
+                Segment s = segments.get(segIndex);
+                if (moveTick % 100 == 0) {
+                    diag(mc, s.name + " t=" + moveTick / 20 + "s");
+                }
+                if (moveTick < s.moveTicks) {
+                    return;
+                }
+                endSegment(mc, s);
+                if (segIndex + 1 < segments.size()) {
+                    beginSegment(mc, segIndex + 1);
+                } else {
+                    finish(mc);
+                }
+                return;
+            default:
+        }
+    }
+
+    private void setState(State next) {
+        state = next;
+        stateTicks = 0;
+    }
+
+    private void beginSegment(Minecraft mc, int i) {
+        segIndex = i;
+        Segment s = segments.get(i);
+        // Новая область: телепорт клиентского игрока, сервер следует по пакетам движения
+        place(mc.thePlayer, s.startX, s.startY, s.startZ, s.yaw, s.pitch);
+        phaseTag = s.index * 2;
+        setState(State.WARM);
+        report.info(
+            String.format(
+                Locale.ROOT,
+                "flight %s: start %.1f %.1f %.1f, speed %.1f b/s, %d s",
+                s.name,
+                s.startX,
+                s.startY,
+                s.startZ,
+                s.speed,
+                s.moveTicks / 20));
+        chat(mc, "flight " + s.name + ": warm-up " + warmTicks / 20 + " s");
+    }
+
+    private double stallMs() {
+        return inTick ? (System.nanoTime() - tickStartShared) / 1e6 : 0;
+    }
+
+    private static int serverChunks(Minecraft mc) {
+        IntegratedServer server = mc.getIntegratedServer();
+        WorldServer ws = server == null ? null : server.worldServerForDimension(0);
+        return ws == null ? -1 : ws.theChunkProviderServer.getLoadedChunkCount();
+    }
+
+    /** Непустые блоки столбца и флаги чанка в точке игрока */
+    private String column(World world, double px, double pz) {
+        int x = (int) Math.floor(px), z = (int) Math.floor(pz);
+        Chunk c = world.getChunkFromBlockCoords(x, z);
+        int nonAir = 0;
+        for (int y = minY; y <= maxY; y++) {
+            if (world.getBlock(x, y, z) != Blocks.air) {
+                nonAir++;
+            }
+        }
+        int sections = 0;
+        for (Object e : c.getBlockStorageArray()) {
+            sections += e != null ? 1 : 0;
+        }
+        return String.format(
+            Locale.ROOT,
+            "column nonAir %d of %d, chunk empty %s terrainPop %s lightPop %s sections %d",
+            nonAir,
+            maxY - minY + 1,
+            c.isEmpty(),
+            c.isTerrainPopulated,
+            c.isLightPopulated,
+            sections);
+    }
+
+    /** Диагностика: тики и зависание сервера, чанки сервера и клиента, столбец, рендер, пакеты */
+    private void diag(Minecraft mc, String label) {
+        StringBuilder packets = new StringBuilder();
+        for (int i = 0; i < ExtPackets.NAMES.length; i++) {
+            packets.append(ExtPackets.NAMES[i])
+                .append(' ')
+                .append(ExtPackets.SENT.get(i))
+                .append('/')
+                .append(ExtPackets.RECEIVED.get(i))
+                .append("; ");
+        }
+        report.info(
+            String.format(
+                Locale.ROOT,
+                "flight diag %s: server ticks %d, in tick %.0f ms, server chunks %d (loads %d), client chunks %d (loads %d), "
+                    + "screen %s, client %.1f %.1f %.1f server %.1f %.1f %.1f",
+                label,
+                serverTickCount.get(),
+                stallMs(),
+                serverChunks(mc),
+                serverLoadsTotal.get(),
+                mc.theWorld.getChunkProvider()
+                    .getLoadedChunkCount(),
+                clientLoadsTotal.get(),
+                mc.currentScreen == null ? "none"
+                    : mc.currentScreen.getClass()
+                        .getSimpleName(),
+                mc.thePlayer.posX,
+                mc.thePlayer.posY,
+                mc.thePlayer.posZ,
+                serverX,
+                serverY,
+                serverZ));
+        report.info(
+            "flight diag " + label
+                + ": client "
+                + column(mc.theWorld, mc.thePlayer.posX, mc.thePlayer.posZ)
+                + "; "
+                + mc.renderGlobal.getDebugInfoRenders()
+                + "; ext packets sent/received "
+                + packets);
+        // Сервер: генератор и столбец под игроком; при зависании задача ждёт конца тика
+        serverTasks.add(() -> {
+            WorldServer ws = MinecraftServer.getServer()
+                .worldServerForDimension(0);
+            report.info(
+                "flight diag " + label
+                    + ": server provider "
+                    + ws.theChunkProviderServer.currentChunkProvider.getClass()
+                        .getSimpleName()
+                    + ", type "
+                    + ws.getWorldInfo()
+                        .getTerrainType()
+                        .getWorldTypeName()
+                    + ", range "
+                    + ExtendedHeight.getRange(ws)
+                    + ", "
+                    + column(ws, serverX, serverZ));
+        });
+    }
+
+    private static void chat(Minecraft mc, String text) {
+        if (mc.ingameGUI != null) {
+            mc.ingameGUI.getChatGUI()
+                .printChatMessage(new ChatComponentText(text));
+        }
+    }
+
+    private String segmentName(int tag) {
+        for (Segment s : segments) {
+            if (s.index == tag / 2) {
+                return s.name;
+            }
+        }
+        return "?";
+    }
+
+    /** Итоги отрезка: тики, кадры, чанки, стоимость генерации, куча */
+    private void endSegment(Minecraft mc, Segment s) {
+        int moveTag = s.index * 2 + 1, warmTag = s.index * 2;
+        phaseTag = -1;
+        long[][] stagesNow = GenProfiler.snapshot();
+        List<double[]> moveTicks = ticksOf(moveTag);
+        List<double[]> warmTicks = ticksOf(warmTag);
+        totalsTicks.addAll(moveTicks);
+        String p = "flight " + s.name + " ";
+        double[] ms = column(moveTicks, 1);
+        stats(p + "server_tick", ms);
+        stats(p + "warm_tick", column(warmTicks, 1));
+        overs(p + "server_ticks_over", ms);
+        report.benchLine(String.format(Locale.ROOT, "%sserver_stall in_tick_ms=%.0f", p, stallMs()));
+        stats(p + "client_frame", framesOf(moveTag));
+        stats(p + "warm_frame", framesOf(warmTag));
+        double seconds = s.moveTicks / 20.0;
+        int gen = serverLoads.get(moveTag), recv = clientLoads.get(moveTag);
+        report.benchLine(
+            String.format(
+                Locale.ROOT,
+                "%schunks gen=%d gen_per_s=%.1f recv=%d recv_per_s=%.1f seconds=%.0f warm_gen=%d warm_recv=%d",
+                p,
+                gen,
+                gen / seconds,
+                recv,
+                recv / seconds,
+                seconds,
+                serverLoads.get(warmTag),
+                clientLoads.get(warmTag)));
+        if (MixinPlugin.profileWorldgen() && stagesAtMove != null) {
+            genCost(p, stagesAtMove, stagesNow, seconds);
+        }
+        // Расхождение клиента и сервера: сервер должен следовать за игроком
+        double dist = Math
+            .sqrt(sq(mc.thePlayer.posX - serverX) + sq(mc.thePlayer.posY - serverY) + sq(mc.thePlayer.posZ - serverZ));
+        report.benchLine(String.format(Locale.ROOT, "%sfollow dist=%.1f move_ticks=%d", p, dist, moveTicks.size()));
+        if (moveTicks.size() >= s.moveTicks / 5) {
+            report.check(
+                "flight " + s.name
+                    + ": server player followed the client (within "
+                    + (int) FOLLOW_TOLERANCE
+                    + " blocks)",
+                dist < FOLLOW_TOLERANCE,
+                String.format(Locale.ROOT, "%.1f blocks", dist));
+        } else {
+            // Сервер стоит в длинном тике: это замер, а не сбой стенда
+            report.info(
+                String.format(
+                    Locale.ROOT,
+                    "flight %s: server STALLED (%d of %d ticks, in tick %.0f ms), follow not checked, distance %.0f",
+                    s.name,
+                    moveTicks.size(),
+                    s.moveTicks,
+                    stallMs(),
+                    dist));
+        }
+        // Куча после сборки мусора: клиент и встроенный сервер в одной JVM
+        System.gc();
+        Runtime rt = Runtime.getRuntime();
+        long used = (rt.totalMemory() - rt.freeMemory()) >> 20;
+        IntegratedServer server = mc.getIntegratedServer();
+        WorldServer ws = server == null ? null : server.worldServerForDimension(0);
+        report.benchLine(
+            String.format(
+                Locale.ROOT,
+                "%sheap used_mb=%d max_mb=%d server_chunks=%d client_chunks=%d pregen_generated=%d",
+                p,
+                used,
+                rt.maxMemory() >> 20,
+                ws == null ? -1 : ws.theChunkProviderServer.getLoadedChunkCount(),
+                mc.theWorld.getChunkProvider()
+                    .getLoadedChunkCount(),
+                PregenScheduler.generated()));
+    }
+
+    /** Стоимость генерации по профайлеру: на чанк и на секцию */
+    private void genCost(String p, long[][] from, long[][] to, double seconds) {
+        GenProfiler.Stage[] stages = GenProfiler.Stage.values();
+        long chunks = to[GenProfiler.Stage.LOAD_GEN.ordinal()][1] - from[GenProfiler.Stage.LOAD_GEN.ordinal()][1];
+        double load = 0, populate = 0, light = 0;
+        StringBuilder sb = new StringBuilder(p + "stages");
+        for (int i = 0; i < stages.length; i++) {
+            double d = (to[i][0] - from[i][0]) / 1e6;
+            long c = to[i][1] - from[i][1];
+            String n = stages[i].name();
+            if (n.equals("LOAD_GEN")) {
+                load += d;
+            } else if (n.startsWith("POPULATE_")) {
+                populate += d;
+            } else if (n.startsWith("LIGHT_") || n.equals("RELIGHT_COLUMN")) {
+                light += d;
+            }
+            if (d >= 0.5) {
+                sb.append(String.format(Locale.ROOT, " %s=%.0f/%d", n, d, c));
+            }
+        }
+        double per = chunks > 0 ? 1.0 / chunks : 0;
+        double total = load + populate + light;
+        report.benchLine(
+            String.format(
+                Locale.ROOT,
+                "%sgen_cost chunks=%d chunks_per_s=%.1f ms_per_chunk=%.2f ms_per_section=%.4f load_gen=%.2f populate=%.2f light=%.2f",
+                p,
+                chunks,
+                chunks / seconds,
+                total * per,
+                total * per / Math.max(1, sectionCount),
+                load * per,
+                populate * per,
+                light * per));
+        report.benchLine(sb.toString());
+    }
+
+    private List<double[]> ticksOf(int tag) {
+        List<double[]> out = new ArrayList<>();
+        for (double[] r : serverTicks) {
+            if ((int) r[0] == tag) {
+                out.add(r);
+            }
+        }
+        return out;
+    }
+
+    private double[] framesOf(int tag) {
+        List<Double> out = new ArrayList<>();
+        for (double[] f : frames) {
+            if ((int) f[0] == tag) {
+                out.add(f[1]);
+            }
+        }
+        double[] v = new double[out.size()];
+        for (int i = 0; i < v.length; i++) {
+            v[i] = out.get(i);
+        }
+        return v;
+    }
+
+    private static double[] column(List<double[]> rows, int col) {
+        double[] v = new double[rows.size()];
+        for (int i = 0; i < v.length; i++) {
+            v[i] = rows.get(i)[col];
+        }
+        return v;
+    }
+
+    private static double sq(double v) {
+        return v * v;
+    }
+
+    /** p50, p90, p99, максимум и среднее, мс */
+    private void stats(String name, double[] values) {
+        if (values.length == 0) {
+            report.benchLine(name + " n=0");
+            return;
+        }
+        double[] v = values.clone();
+        Arrays.sort(v);
+        double sum = 0;
+        for (double d : v) {
+            sum += d;
+        }
+        report.benchLine(
+            String.format(
+                Locale.ROOT,
+                "%s p50=%.2f p90=%.2f p99=%.2f max=%.2f mean=%.2f n=%d",
+                name,
+                v[v.length / 2],
+                v[(int) (v.length * 0.9)],
+                v[Math.min(v.length - 1, (int) (v.length * 0.99))],
+                v[v.length - 1],
+                sum / v.length,
+                v.length));
+    }
+
+    private void overs(String name, double[] ms) {
+        int over50 = 0, over100 = 0;
+        for (double v : ms) {
+            over50 += v > 50 ? 1 : 0;
+            over100 += v > 100 ? 1 : 0;
+        }
+        report.benchLine(String.format(Locale.ROOT, "%s over50=%d over100=%d of=%d", name, over50, over100, ms.length));
+    }
+
+    private void writeFiles() {
+        try (PrintWriter out = new PrintWriter(new File("flight-ticks.txt"), "UTF-8")) {
+            out.println("# segment phase tick_ms x y z chunk_loads");
+            for (double[] r : serverTicks) {
+                out.printf(
+                    Locale.ROOT,
+                    "%s %s %.3f %.2f %.2f %.2f %d%n",
+                    segmentName((int) r[0]),
+                    (int) r[0] % 2 == 1 ? "move" : "warm",
+                    r[1],
+                    r[2],
+                    r[3],
+                    r[4],
+                    (int) r[5]);
+            }
+        } catch (IOException e) {
+            report.info("flight: cannot write flight-ticks.txt: " + e);
+        }
+        try (PrintWriter out = new PrintWriter(new File("flight-frames.txt"), "UTF-8")) {
+            out.println("# segment phase frame_ms");
+            for (double[] f : frames) {
+                out.printf(
+                    Locale.ROOT,
+                    "%s %s %.3f%n",
+                    segmentName((int) f[0]),
+                    (int) f[0] % 2 == 1 ? "move" : "warm",
+                    f[1]);
+            }
+        } catch (IOException e) {
+            report.info("flight: cannot write flight-frames.txt: " + e);
+        }
+    }
+
+    private void finish(Minecraft mc) {
+        done = true;
+        state = State.DONE;
+        phaseTag = -1;
+        if (!totalsTicks.isEmpty()) {
+            double[] ms = column(totalsTicks, 1);
+            stats("flight total server_tick", ms);
+            overs("flight total server_ticks_over", ms);
+            List<Double> all = new ArrayList<>();
+            for (double[] f : frames) {
+                if ((int) f[0] % 2 == 1) {
+                    all.add(f[1]);
+                }
+            }
+            double[] fr = new double[all.size()];
+            for (int i = 0; i < fr.length; i++) {
+                fr[i] = all.get(i);
+            }
+            stats("flight total client_frame", fr);
+        }
+        report.benchLine("flight total long_ticks_over100 " + longTickCount.get());
+        for (String l : longTicks) {
+            report.info("flight long " + l);
+        }
+        writeFiles();
+        FMLCommonHandler.instance()
+            .bus()
+            .unregister(this);
+        MinecraftForge.EVENT_BUS.unregister(this);
+        if (mc.theWorld != null) {
+            mc.theWorld.sendQuittingDisconnectingPacket();
+            mc.loadWorld(null);
+            mc.displayGuiScreen(new GuiMainMenu());
+        }
+        report.writeReport();
+        mc.shutdown();
+    }
+}
