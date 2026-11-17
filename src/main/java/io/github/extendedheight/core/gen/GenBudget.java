@@ -1,5 +1,10 @@
 package io.github.extendedheight.core.gen;
 
+import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryPoolMXBean;
+import java.lang.management.MemoryType;
+import java.lang.management.MemoryUsage;
+
 import net.minecraft.server.MinecraftServer;
 
 import io.github.extendedheight.api.HeightRange;
@@ -18,7 +23,36 @@ public final class GenBudget {
     /** Стенды задают пределы сами: без учёта кучи */
     public static volatile boolean uncapped;
 
+    /** Доля старого поколения после сборки мусора, выше которой запасы генерации отпускаются */
+    private static final double PRESSURE_SHARE = 0.7;
+    /** Старое поколение кучи (там живут чанки); null — JVM его не показывает */
+    private static final MemoryPoolMXBean OLD = oldGen();
+
     private GenBudget() {}
+
+    private static MemoryPoolMXBean oldGen() {
+        for (MemoryPoolMXBean p : ManagementFactory.getMemoryPoolMXBeans()) {
+            if (p.getType() == MemoryType.HEAP && p.isCollectionUsageThresholdSupported()
+                && (p.getName()
+                    .contains("Old")
+                    || p.getName()
+                        .contains("Tenured"))) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    /** Память на исходе: после последней сборки мусора старое поколение занято больше чем на 70 % */
+    public static boolean pressure() {
+        if (OLD == null || uncapped) {
+            return false;
+        }
+        MemoryUsage u = OLD.getCollectionUsage();
+        long max = OLD.getUsage()
+            .getMax();
+        return u != null && max > 0 && u.getUsed() > max * PRESSURE_SHARE;
+    }
 
     /** Предел из конфига, урезанный до доли кучи для колонок этой высоты */
     public static int columns(int configured, HeightRange range) {

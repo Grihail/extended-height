@@ -787,14 +787,15 @@ public final class FlightBench {
         report.benchLine(
             String.format(
                 Locale.ROOT,
-                "%sheap used_mb=%d max_mb=%d server_chunks=%d client_chunks=%d pregen_generated=%d",
+                "%sheap used_mb=%d max_mb=%d server_chunks=%d client_chunks=%d pregen_generated=%d pressure_ticks=%d",
                 p,
                 used,
                 rt.maxMemory() >> 20,
                 ws == null ? -1 : ws.theChunkProviderServer.getLoadedChunkCount(),
                 mc.theWorld.getChunkProvider()
                     .getLoadedChunkCount(),
-                PregenScheduler.generated()));
+                PregenScheduler.generated(),
+                PregenScheduler.pressureTicks()));
         // Конвейер G6 и пул: накопительно с запуска
         report.benchLine(p + "pipeline " + DecoratePipeline.stats() + " pool_queue=" + TerrainPool.queueSize());
     }

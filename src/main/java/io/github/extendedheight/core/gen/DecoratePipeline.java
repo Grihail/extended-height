@@ -60,7 +60,8 @@ public final class DecoratePipeline {
         lightNanos = new AtomicLong();
     private static final AtomicLong ready = new AtomicLong(), waited = new AtomicLong(), waitNanos = new AtomicLong(),
         repeated = new AtomicLong(), resets = new AtomicLong(), failed = new AtomicLong(), trims = new AtomicLong(),
-        released = new AtomicLong(), isolatedGraphs = new AtomicLong(), skipped = new AtomicLong();
+        released = new AtomicLong(), isolatedGraphs = new AtomicLong(), skipped = new AtomicLong(),
+        squeezes = new AtomicLong();
     private static final AtomicLong verified = new AtomicLong(), verifyMismatches = new AtomicLong();
     private static long provideCount;
 
@@ -87,6 +88,16 @@ public final class DecoratePipeline {
         return e != null ? e : Runnable::run;
     }
 
+    /** Нехватка памяти: отпустить всё дальше дальности + 2 от игроков (не чаще чистки) */
+    private static void squeeze(Graph g) {
+        long now = System.nanoTime();
+        if (now - g.lastTrim > TRIM_NANOS) {
+            g.lastTrim = now;
+            squeezes.incrementAndGet();
+            g.trim(keepRadius() - EhConfig.pregenRadius - 6);
+        }
+    }
+
     /** Чистка не чаще: она обходит весь граф */
     private static final long TRIM_NANOS = 250_000_000L;
 
@@ -105,6 +116,11 @@ public final class DecoratePipeline {
             return;
         }
         Graph g = graph(world, gen);
+        if (GenBudget.pressure()) {
+            // Память на исходе: заранее не ставим, держим только ближайшее к игрокам
+            squeeze(g);
+            return;
+        }
         int budget = GenBudget.pipeline(g.range);
         long now = System.nanoTime();
         if (g.size() > budget && now - g.lastTrim > TRIM_NANOS) {
@@ -133,6 +149,9 @@ public final class DecoratePipeline {
     /** Чанк колонки: готовый из графа (или дождаться), повторный запрос — отдельным расчётом */
     public static Chunk provide(World world, IParallelDecorator gen, int cx, int cz) {
         Graph g = graph(world, gen);
+        if (GenBudget.pressure()) {
+            squeeze(g);
+        }
         if (TerrainPool.executorOrNull() != null && !g.isKnown(cx, cz)) {
             // Не поставлена заранее (телепорт, вход): весь видимый квадрат в пул сразу, иначе колонки ждут по одной
             prefetchAroundPlayers(world, g);
@@ -277,7 +296,7 @@ public final class DecoratePipeline {
         return String.format(
             Locale.ROOT,
             "terrain=%d (%.2f ms) windows=%d (%.2f ms) light=%d (%.2f ms) ready=%d waited=%d wait_ms=%.1f "
-                + "repeated=%d resets=%d failed=%d trims=%d released=%d isolated=%d skipped=%d held_terrain=%d "
+                + "repeated=%d resets=%d failed=%d trims=%d squeezes=%d released=%d isolated=%d skipped=%d held_terrain=%d "
                 + "held_ready=%d "
                 + "verified=%d verify_mismatches=%d",
             terrainJobs.get(),
@@ -293,6 +312,7 @@ public final class DecoratePipeline {
             resets.get(),
             failed.get(),
             trims.get(),
+            squeezes.get(),
             released.get(),
             isolatedGraphs.get(),
             skipped.get(),
@@ -323,6 +343,15 @@ public final class DecoratePipeline {
     /** Класс окна по чётности: окна одного класса не пересекаются */
     static int windowClass(int wx, int wz) {
         return (wx & 1) | (wz & 1) << 1;
+    }
+
+    /** Свет блоков в секциях рельефа не нужен (свет считается в новых секциях): −2 КиБ на секцию */
+    static void dropBlockLight(ExtendedBlockStorage[] sections) {
+        for (ExtendedBlockStorage ebs : sections) {
+            if (ebs != null && ebs.getBlocklightArray() != null) {
+                ebs.setBlocklightArray(null);
+            }
+        }
     }
 
     /** Граф не может посчитать колонку: нужен отпущенный рельеф */
@@ -451,6 +480,13 @@ public final class DecoratePipeline {
                     carried.putAll(old.l);
                     previous = old;
                 }
+                // В старом графе больше ничего не строят: его задачи держат свои колонки сами, таблицы не нужны
+                old.t.clear();
+                old.d.clear();
+                old.l.clear();
+                old.consumed.clear();
+                old.pruned.clear();
+                old.carried.clear();
             }
         }
 
@@ -610,17 +646,31 @@ public final class DecoratePipeline {
             CompletableFuture<Ready> f = c != null ? c : l(cx, cz);
             l.remove(k);
             consumed.add(k);
-            // Рельеф колонки, вокруг которой все 9 отданы, больше никому не нужен
+            // Рельеф колонки, вокруг которой все 9 отданы, больше никому не нужен; но только если все окна над ней
+            // прошли в этом графе (соседи из отдельного графа или прошлого графа своих окон здесь не строили)
             for (int dz = -1; dz <= 1; dz++) {
                 for (int dx = -1; dx <= 1; dx++) {
-                    if (allConsumedAround(cx + dx, cz + dz)) {
-                        long kk = key(cx + dx, cz + dz);
+                    long kk = key(cx + dx, cz + dz);
+                    if (t.containsKey(kk) && allConsumedAround(cx + dx, cz + dz) && windowsDone(cx + dx, cz + dz)) {
                         t.remove(kk);
                         pruned.add(kk);
                     }
                 }
             }
             return f;
+        }
+
+        /** Все четыре окна над колонкой построены в этом графе и досчитаны */
+        private boolean windowsDone(int x, int z) {
+            for (int wz = z - 1; wz <= z; wz++) {
+                for (int wx = x - 1; wx <= x; wx++) {
+                    CompletableFuture<Void> w = d.get(key(wx, wz));
+                    if (w == null || !w.isDone()) {
+                        return false;
+                    }
+                }
+            }
+            return true;
         }
 
         private boolean allConsumedAround(int cx, int cz) {
@@ -649,6 +699,7 @@ public final class DecoratePipeline {
             for (int sy = column.minSection(); sy <= column.maxSection(); sy++) {
                 gen.generateSection(new SectionContext(seed, cx, sy, cz, range, p.section(sy)));
             }
+            dropBlockLight(p.rawSections());
             terrainNanos.addAndGet(System.nanoTime() - t0);
             terrainJobs.incrementAndGet();
             return new Col(p);
@@ -666,6 +717,9 @@ public final class DecoratePipeline {
                     r.at(sy);
                     gen.decorate(r);
                 }
+            }
+            for (Col c : new Col[] { c00, c10, c01, c11 }) {
+                dropBlockLight(c.sections());
             }
             windowNanos.addAndGet(System.nanoTime() - t0);
             windowJobs.incrementAndGet();

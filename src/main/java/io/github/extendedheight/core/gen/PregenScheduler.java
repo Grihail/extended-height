@@ -60,6 +60,8 @@ public final class PregenScheduler {
     /** Скользящее среднее стоимости одного чанка, нс */
     private double chunkNanos = 5_000_000;
     private long generatedTotal;
+    /** Тиков с нехваткой памяти (для стенда) */
+    private long pressureTicks;
     private long spentNanos;
     /** Время генерации заранее в последнем тике, нс (для стенда) */
     private long lastTickNanos;
@@ -98,6 +100,11 @@ public final class PregenScheduler {
                 .unregister(instance);
             instance = null;
         }
+    }
+
+    /** Тиков с нехваткой памяти с запуска (для стенда) */
+    public static long pressureTicks() {
+        return instance == null ? 0 : instance.pressureTicks;
     }
 
     /** Сколько чанков сгенерировано заранее с запуска (для стенда) */
@@ -141,6 +148,10 @@ public final class PregenScheduler {
         players.keySet()
             .retainAll(server.getConfigurationManager().playerEntityList);
         updateFocus(server);
+        boolean pressure = GenBudget.pressure();
+        if (pressure) {
+            pressureTicks++;
+        }
         for (WorldServer world : server.worldServers) {
             // Только расширенные измерения: ванильные миры работают на ванильном коде (решение В8)
             if (world.playerEntities.isEmpty() || !ExtendedHeight.isExtended(world)) {
@@ -150,14 +161,15 @@ public final class PregenScheduler {
                 EntityPlayerMP player = (EntityPlayerMP) o;
                 PlayerState st = players.computeIfAbsent(player, p -> new PlayerState());
                 track(player, st);
-                if (budget > 0) {
+                // Память на исходе: заранее ничего не генерируем, иначе сборщик мусора встанет
+                if (budget > 0 && !pressure) {
                     plan(world, player, st, view);
                     deadline = generate(world, st, deadline);
                 }
             }
         }
         if (tick % 20 == 0) {
-            cleanup(server, view);
+            cleanup(server, view, pressure);
         }
     }
 
@@ -313,7 +325,7 @@ public final class PregenScheduler {
     }
 
     /** Подготовленные чанки, которых никто не ждёт (далеко от игрока и от точки упреждения), выгружает ваниль */
-    private void cleanup(MinecraftServer server, int view) {
+    private void cleanup(MinecraftServer server, int view, boolean pressure) {
         int keep = view + EhConfig.pregenRadius + 1;
         double ticks = EhConfig.pregenLookaheadSeconds * 20;
         for (WorldServer world : server.worldServers) {
@@ -359,7 +371,7 @@ public final class PregenScheduler {
                 }
             }
             // Сверх лимита — самые дальние; лимит урезан по памяти для высоких миров
-            int max = GenBudget.columns(EhConfig.maxPreparedChunks, ExtendedHeight.getRange(world));
+            int max = pressure ? 0 : GenBudget.columns(EhConfig.maxPreparedChunks, ExtendedHeight.getRange(world));
             if (far.size() > max) {
                 far.sort((p, q) -> Long.compare(q[0], p[0]));
                 for (int i = 0; i < far.size() - max; i++) {
