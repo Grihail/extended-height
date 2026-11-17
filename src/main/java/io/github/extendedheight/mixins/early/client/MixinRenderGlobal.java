@@ -24,7 +24,11 @@ import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.api.HeightRange;
 import io.github.extendedheight.core.RenderDistanceLimit;
 
-/** Рендер-чанки на весь диапазон (6.1-6.3): сетка от minY; для высокой сетки один раз выделяется больший блок */
+/**
+ * Рендер-чанки расширенного мира: по высоте — скользящее окно 2 * дальность + 1 рядов вокруг камеры (как ванильная
+ * сетка по x и z); секция s живёт в ряду s mod высота окна. Дальше тумана секции не видны, а перебор всех 128 рядов
+ * стоил кадра. Для высокого окна один раз выделяется больший блок списков.
+ */
 @Mixin(RenderGlobal.class)
 public abstract class MixinRenderGlobal {
 
@@ -38,6 +42,8 @@ public abstract class MixinRenderGlobal {
     private WorldRenderer[] worldRenderers;
     @Shadow
     private List worldRenderersToUpdate;
+    @Shadow
+    private int renderDistanceChunks;
     @Shadow
     private int renderChunksWide;
     @Shadow
@@ -63,6 +69,10 @@ public abstract class MixinRenderGlobal {
     @Shadow
     private int maxBlockZ;
 
+    /** Дальность 16 -> окно 33 ряда */
+    @Unique
+    private static final int EH_MAX_TALL = 33;
+
     /** Сколько рядов рендереров вмещает текущий блок списков/запросов */
     @Unique
     private int eh$allocatedTall = 16;
@@ -85,9 +95,16 @@ public abstract class MixinRenderGlobal {
         return RenderDistanceLimit.clamp(theWorld != null && !eh$range().isVanilla(), settings.renderDistanceChunks);
     }
 
+    /** Рядов в окне: 2 * дальность + 1, не меньше ванильных 16 и не больше секций мира */
+    @Unique
+    private int eh$windowTall(int renderDistance) {
+        return Math.min(eh$range().sectionCount(), Math.max(16, 2 * renderDistance + 1));
+    }
+
     @Inject(method = "loadRenderers", at = @At("HEAD"), require = 1, allow = 1)
     private void eh$ensureCapacity(CallbackInfo ci) {
-        int tall = eh$range().sectionCount();
+        // Блок списков — под самое высокое окно, чтобы смена дальности не выделяла заново
+        int tall = Math.min(eh$range().sectionCount(), EH_MAX_TALL);
         if (theWorld == null || tall <= eh$allocatedTall) {
             return;
         }
@@ -113,7 +130,7 @@ public abstract class MixinRenderGlobal {
         require = 1,
         allow = 1)
     private void eh$setTall(RenderGlobal self, int value) {
-        renderChunksTall = theWorld == null ? value : eh$range().sectionCount();
+        renderChunksTall = theWorld == null || eh$range().isVanilla() ? value : eh$windowTall(renderDistanceChunks);
     }
 
     /** new WorldRenderer(..., row * 16, ...): ряды начинаются с minY */
@@ -126,7 +143,7 @@ public abstract class MixinRenderGlobal {
         return new WorldRenderer(world, tileEntities, x, y + eh$range().minY, z, glList);
     }
 
-    /** Как в ванили, но ряды рендереров на minY + 16 * row */
+    /** Как в ванили по x и z; по высоте — окно вокруг секции камеры, прижатое к границам мира */
     @Inject(method = "markRenderersForNewPosition", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     @SuppressWarnings("unchecked")
     private void eh$markRenderersForNewPosition(int x, int y, int z, CallbackInfo ci) {
@@ -141,6 +158,9 @@ public abstract class MixinRenderGlobal {
         maxBlockX = maxBlockY = maxBlockZ = Integer.MIN_VALUE;
         int l = renderChunksWide * 16;
         int half = l / 2;
+        int tall = renderChunksTall;
+        int base = Math.floorDiv(y, 16) - tall / 2;
+        base = Math.max(range.minSection(), Math.min(base, range.maxSection() - tall + 1));
         for (int j1 = 0; j1 < renderChunksWide; ++j1) {
             int k1 = j1 * 16;
             int l1 = k1 + half - x;
@@ -161,8 +181,8 @@ public abstract class MixinRenderGlobal {
                 j2 -= k2 * l;
                 minBlockZ = Math.min(minBlockZ, j2);
                 maxBlockZ = Math.max(maxBlockZ, j2);
-                for (int row = 0; row < renderChunksTall; ++row) {
-                    int ry = range.minY + row * 16;
+                for (int row = 0; row < tall; ++row) {
+                    int ry = (base + Math.floorMod(row - base, tall)) * 16;
                     minBlockY = Math.min(minBlockY, ry);
                     maxBlockY = Math.max(maxBlockY, ry);
                     WorldRenderer renderer = worldRenderers[(i2 * renderChunksTall + row) * renderChunksWide + j1];
@@ -176,7 +196,7 @@ public abstract class MixinRenderGlobal {
         }
     }
 
-    /** Ряд = section - minSection вместо ванильного модуля 16; ряды вне сетки пропускаются */
+    /** Ряд = section mod высота окна; секции вне окна пропускаются (их соберут, когда окно до них дойдёт) */
     @Inject(method = "markBlocksForUpdate", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     @SuppressWarnings("unchecked")
     private void eh$markBlocksForUpdate(int x1, int y1, int z1, int x2, int y2, int z2, CallbackInfo ci) {
@@ -189,15 +209,16 @@ public abstract class MixinRenderGlobal {
         int bz1 = MathHelper.bucketInt(z1, 16);
         int bx2 = MathHelper.bucketInt(x2, 16);
         int bz2 = MathHelper.bucketInt(z2, 16);
-        int row1 = Math.max(MathHelper.bucketInt(y1, 16) - range.minSection(), 0);
-        int row2 = Math.min(MathHelper.bucketInt(y2, 16) - range.minSection(), renderChunksTall - 1);
+        int s1 = Math.max(MathHelper.bucketInt(y1, 16), range.minSection());
+        int s2 = Math.min(MathHelper.bucketInt(y2, 16), range.maxSection());
         for (int bx = bx1; bx <= bx2; ++bx) {
             int ix = Math.floorMod(bx, renderChunksWide);
-            for (int row = row1; row <= row2; ++row) {
+            for (int section = s1; section <= s2; ++section) {
+                int row = Math.floorMod(section, renderChunksTall);
                 for (int bz = bz1; bz <= bz2; ++bz) {
                     int iz = Math.floorMod(bz, renderChunksDeep);
                     WorldRenderer renderer = worldRenderers[(iz * renderChunksTall + row) * renderChunksWide + ix];
-                    if (renderer != null && !renderer.needsUpdate) {
+                    if (renderer != null && renderer.posY == section << 4 && !renderer.needsUpdate) {
                         worldRenderersToUpdate.add(renderer);
                         renderer.markDirty();
                     }

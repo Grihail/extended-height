@@ -23,6 +23,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.integrated.IntegratedServer;
 import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.MathHelper;
+import net.minecraft.util.ScreenShotHelper;
 import net.minecraft.world.ChunkCoordIntPair;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
@@ -191,7 +192,11 @@ public final class FlightBench {
             new Segment(4, "diag10", d, 0, d, 10.9, flightY, segTicks, -45, 0),
             new Segment(5, "diag21", d, 0, d, 21.6, flightY, segTicks, -45, 0),
             new Segment(6, "down21", 0, -1, 0, 21.6, top, verticalTicks(top - bottom, 21.6, vertMax), 0, 90),
-            new Segment(7, "up10", 0, 1, 0, 10.9, bottom, verticalTicks(top - bottom, 10.9, vertMax), 0, -90) };
+            new Segment(7, "up10", 0, 1, 0, 10.9, bottom, verticalTicks(top - bottom, 10.9, vertMax), 0, -90),
+            // Пике на элитрах: ~60 блоков/с вниз на всю высоту
+            new Segment(8, "down60", 0, -1, 0, 60.0, top, verticalTicks(top - bottom, 60.0, vertMax), 0, 90),
+            // Стоять на месте: растёт ли цена тика со временем (трава под навесами, досветка)
+            new Segment(9, "hover", 0, 0, 0, 0.0, flightY, segTicks, 0, 0) };
         for (Segment s : all) {
             if (filter.isEmpty() || filter.contains(s.name)) {
                 segments.add(s);
@@ -527,6 +532,15 @@ public final class FlightBench {
                 if (moveTick % 100 == 0) {
                     diag(mc, s.name + " t=" + moveTick / 20 + "s");
                 }
+                if (moveTick == s.moveTicks / 2) {
+                    // Середина отрезка: камера внутри мира, вертикальное окно рендера уже сдвигалось
+                    ScreenShotHelper.saveScreenshot(
+                        mc.mcDataDir,
+                        "flight-" + s.name + "-mid.png",
+                        mc.displayWidth,
+                        mc.displayHeight,
+                        mc.getFramebuffer());
+                }
                 if (moveTick < s.moveTicks) {
                     return;
                 }
@@ -778,6 +792,13 @@ public final class FlightBench {
                     stallMs(),
                     dist));
         }
+        // Снимок экрана в конце отрезка: глазами проверить, что ландшафт нарисован
+        ScreenShotHelper.saveScreenshot(
+            mc.mcDataDir,
+            "flight-" + s.name + ".png",
+            mc.displayWidth,
+            mc.displayHeight,
+            mc.getFramebuffer());
         // Куча после сборки мусора: клиент и встроенный сервер в одной JVM
         System.gc();
         Runtime rt = Runtime.getRuntime();

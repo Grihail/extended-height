@@ -35,7 +35,11 @@ public final class GenProfiler {
         /** AnvilChunkLoader.saveChunk: NBT чанка в главном потоке */
         SAVE_NBT,
         /** writeChunkNBTTags: сжатие и запись в потоке ввода-вывода */
-        SAVE_IO
+        SAVE_IO,
+        /** WorldServer.func_147456_g без вложенных: обход активных чанков (погода, проверки) */
+        CHUNK_TICKS,
+        /** Block.updateTick из случайных тиков */
+        RANDOM_TICK
     }
 
     private static final Stage[] STAGES = Stage.values();
