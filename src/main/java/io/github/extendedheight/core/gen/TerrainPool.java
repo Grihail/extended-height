@@ -21,6 +21,7 @@ import io.github.extendedheight.api.ExtendedChunkPrimer;
 import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.api.HeightRange;
 import io.github.extendedheight.api.gen.ColumnContext;
+import io.github.extendedheight.api.gen.IParallelDecorator;
 import io.github.extendedheight.api.gen.IParallelTerrain;
 import io.github.extendedheight.api.gen.SectionContext;
 import io.github.extendedheight.core.EhConfig;
@@ -104,8 +105,26 @@ public final class TerrainPool {
         return executor;
     }
 
+    /** Пул для конвейера G6; null — пул выключен */
+    static ThreadPoolExecutor executorOrNull() {
+        return executor();
+    }
+
+    /** Стресс-проверка: случайная задержка рабочего потока */
+    static void stress() {
+        if (STRESS_MS > 0 && isWorkerThread()) {
+            try {
+                Thread.sleep(new Random().nextInt(STRESS_MS + 1));
+            } catch (InterruptedException e) {
+                Thread.currentThread()
+                    .interrupt();
+            }
+        }
+    }
+
     /** Остановка сервера: пул и кэш очищаются */
     public static synchronized void shutdown() {
+        DecoratePipeline.clear();
         if (executor != null) {
             executor.shutdownNow();
             executor = null;
@@ -133,6 +152,10 @@ public final class TerrainPool {
 
     /** Колонка понадобится скоро: поставить в пул, если он включён и колонки ещё нет */
     public static void prefetch(World world, IParallelTerrain terrain, int cx, int cz) {
+        if (terrain instanceof IParallelDecorator) {
+            DecoratePipeline.prefetch(world, (IParallelDecorator) terrain, cx, cz);
+            return;
+        }
         ThreadPoolExecutor e = executor();
         if (e == null) {
             return;
@@ -184,6 +207,9 @@ public final class TerrainPool {
 
     /** Чанк колонки: готовая из пула (или дождаться её), иначе тот же расчёт здесь */
     public static Chunk provide(World world, IParallelTerrain terrain, int cx, int cz) {
+        if (terrain instanceof IParallelDecorator) {
+            return DecoratePipeline.provide(world, (IParallelDecorator) terrain, cx, cz);
+        }
         long seed = world.getSeed();
         HeightRange range = ExtendedHeight.getRange(world);
         boolean sky = !world.provider.hasNoSky;
@@ -259,6 +285,9 @@ public final class TerrainPool {
                 && !Arrays.equals(sa[i].getSkylightArray().data, sb[i].getSkylightArray().data)) {
                 return "section " + i + " sky light";
             }
+            if (!Arrays.equals(sa[i].getBlocklightArray().data, sb[i].getBlocklightArray().data)) {
+                return "section " + i + " block light";
+            }
         }
         if (!Arrays.equals(a.heightMap, b.heightMap) || a.heightMapMinimum != b.heightMapMinimum) {
             return "height map";
@@ -286,6 +315,9 @@ public final class TerrainPool {
 
     /** Стенд: посчитать колонки квадрата n×n в пуле (или здесь, если он выключен) и дождаться всех; нс на всё */
     public static long measureBatch(World world, IParallelTerrain terrain, int ox, int oz, int n) throws Exception {
+        if (terrain instanceof IParallelDecorator) {
+            return DecoratePipeline.measureBatch(world, (IParallelDecorator) terrain, ox, oz, n);
+        }
         long seed = world.getSeed();
         HeightRange range = ExtendedHeight.getRange(world);
         boolean sky = !world.provider.hasNoSky;

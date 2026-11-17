@@ -103,6 +103,16 @@ public final class ExtendedChunkPrimer {
         return w;
     }
 
+    /** Внутреннее для библиотеки (G6): массив секций без копии; генераторам не нужен */
+    public ExtendedBlockStorage[] rawSections() {
+        return sections;
+    }
+
+    /** Внутреннее для библиотеки (G6): массив биомов без копии (-1 — не задан) */
+    public byte[] rawBiomes() {
+        return biomes;
+    }
+
     /** Биом столбца (x, z) чанка: ванильный массив Biomes */
     public void setBiome(int x, int z, BiomeGenBase biome) {
         checkWritable();

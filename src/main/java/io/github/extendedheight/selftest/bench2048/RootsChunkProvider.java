@@ -13,17 +13,17 @@ import net.minecraft.world.World;
 import net.minecraft.world.biome.BiomeGenBase;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.IChunkProvider;
-import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
 import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.api.HeightRange;
 import io.github.extendedheight.api.gen.ColumnContext;
-import io.github.extendedheight.api.gen.IParallelTerrain;
+import io.github.extendedheight.api.gen.DecorationRegion;
+import io.github.extendedheight.api.gen.IParallelDecorator;
 import io.github.extendedheight.api.gen.ParallelTerrain;
 import io.github.extendedheight.api.gen.SectionContext;
 
-/** Генератор мира «корни»: рельеф по секциям через SectionWriter, украшение по окнам секций со сдвигом +8 */
-public class RootsChunkProvider implements IChunkProvider, IParallelTerrain {
+/** Генератор мира «корни»: рельеф по секциям (G5), украшение окнами в рабочих потоках (G6) */
+public class RootsChunkProvider implements IChunkProvider, IParallelDecorator {
 
     static final BiomeGenBase BIOME = BiomeGenBase.forest;
 
@@ -68,60 +68,46 @@ public class RootsChunkProvider implements IChunkProvider, IParallelTerrain {
         return provideChunk(cx, cz);
     }
 
-    // ---- украшение ----
+    // ---- украшение (G6: в рабочих потоках, окнами 2x2x2 секции) ----
 
     @Override
     public void populate(IChunkProvider provider, int cx, int cz) {
-        int x0 = cx * 16 + 8, z0 = cz * 16 + 8;
-        // Окно задевает чанки cx..cx+1 × cz..cz+1: секции без блоков пропускаются
-        ExtendedBlockStorage[][] st = new ExtendedBlockStorage[4][];
-        for (int n = 0; n < 4; n++) {
-            st[n] = world.getChunkFromChunkCoords(cx + (n & 1), cz + (n >> 1))
-                .getBlockStorageArray();
-        }
-        for (int sy = range.minSection(); sy <= range.maxSection(); sy++) {
-            int index = sy - range.minSection();
-            if (st[0][index] == null && st[1][index] == null && st[2][index] == null && st[3][index] == null) {
-                continue;
-            }
-            decorateSection(new Random(mixSeed(cx, sy, cz)), x0, sy << 4, z0);
-        }
+        // Украшение — в decorate: библиотека зовёт его в рабочих потоках до вставки чанка
     }
 
-    private long mixSeed(int cx, int sy, int cz) {
-        return RootsDensity.mix(seed ^ cx * 341873128712L ^ sy * 0x632BE59BD9B4E019L ^ cz * 132897987541L);
-    }
-
-    /** Украшение окна x0..x0+15 × y0..y0+15 × z0..z0+15; читает и пишет только столбики окна */
-    private void decorateSection(Random rand, int x0, int y0, int z0) {
+    /** Окно: фичи в середине x0..x0+15 × y0..y0+15 × z0..z0+15, деревья дорастают вверх в пределах окна */
+    @Override
+    public void decorate(DecorationRegion region) {
+        Random rand = region.random();
+        int x0 = region.originX(), y0 = region.originY(), z0 = region.originZ();
         // Трава и цветы на верхах
         for (int n = 0; n < 8; n++) {
             int x = x0 + rand.nextInt(16), z = z0 + rand.nextInt(16);
             int roll = rand.nextInt(10);
-            int y = grassTop(x, y0, z);
+            int y = grassTop(region, x, y0, z);
             if (y == Integer.MIN_VALUE) {
                 continue;
             }
             if (roll < 6) {
-                world.setBlock(x, y + 1, z, Blocks.tallgrass, 1, 2);
+                region.setBlock(x, y + 1, z, Blocks.tallgrass, 1);
             } else if (roll == 6) {
-                world.setBlock(x, y + 1, z, Blocks.yellow_flower, 0, 2);
+                region.setBlock(x, y + 1, z, Blocks.yellow_flower, 0);
             } else if (roll == 7) {
-                world.setBlock(x, y + 1, z, Blocks.red_flower, rand.nextInt(9), 2);
+                region.setBlock(x, y + 1, z, Blocks.red_flower, rand.nextInt(9));
             }
         }
         // Небольшое дерево на плато или мосту
         if (rand.nextInt(4) == 0) {
-            tree(rand, x0 + 2 + rand.nextInt(12), y0, z0 + 2 + rand.nextInt(12));
+            tree(region, rand, x0 + 2 + rand.nextInt(12), y0, z0 + 2 + rand.nextInt(12));
         }
         // Светокамень в нишах нижних сторон: редкие источники света
         for (int n = 0; n < 2; n++) {
             int x = x0 + rand.nextInt(16), z = z0 + rand.nextInt(16);
             boolean place = rand.nextInt(3) == 0;
             for (int y = y0; y < y0 + 16; y++) {
-                if (world.isAirBlock(x, y, z) && world.getBlock(x, y + 1, z) == Blocks.stone) {
+                if (region.isAir(x, y, z) && region.getBlock(x, y + 1, z) == Blocks.stone) {
                     if (place) {
-                        world.setBlock(x, y + 1, z, Blocks.glowstone, 0, 2);
+                        region.setBlock(x, y + 1, z, Blocks.glowstone, 0);
                     }
                     break;
                 }
@@ -130,10 +116,10 @@ public class RootsChunkProvider implements IChunkProvider, IParallelTerrain {
     }
 
     /** Верхний y травы с воздухом сверху в y0..y0+15 столбика или MIN_VALUE */
-    private int grassTop(int x, int y0, int z) {
-        boolean airAbove = world.isAirBlock(x, y0 + 16, z);
+    private static int grassTop(DecorationRegion region, int x, int y0, int z) {
+        boolean airAbove = region.isAir(x, y0 + 16, z);
         for (int y = y0 + 15; y >= y0; y--) {
-            Block b = world.getBlock(x, y, z);
+            Block b = region.getBlock(x, y, z);
             if (b == Blocks.grass && airAbove) {
                 return y;
             }
@@ -142,14 +128,14 @@ public class RootsChunkProvider implements IChunkProvider, IParallelTerrain {
         return Integer.MIN_VALUE;
     }
 
-    private void tree(Random rand, int x, int y0, int z) {
+    private void tree(DecorationRegion region, Random rand, int x, int y0, int z) {
         int height = 4 + rand.nextInt(2);
-        int y = grassTop(x, y0, z);
+        int y = grassTop(region, x, y0, z);
         if (y == Integer.MIN_VALUE || y + height + 2 > range.maxY) {
             return;
         }
         for (int dy = 1; dy <= height + 1; dy++) {
-            if (!world.isAirBlock(x, y + dy, z)) {
+            if (!region.isAir(x, y + dy, z)) {
                 return;
             }
         }
@@ -161,15 +147,15 @@ public class RootsChunkProvider implements IChunkProvider, IParallelTerrain {
                     if (Math.abs(dx) == r && Math.abs(dz) == r && (dy == height + 1 || rand.nextInt(2) == 0)) {
                         continue;
                     }
-                    if (world.isAirBlock(x + dx, y + dy, z + dz)) {
-                        world.setBlock(x + dx, y + dy, z + dz, Blocks.leaves, 0, 2);
+                    if (region.isAir(x + dx, y + dy, z + dz)) {
+                        region.setBlock(x + dx, y + dy, z + dz, Blocks.leaves, 0);
                     }
                 }
             }
         }
-        world.setBlock(x, y, z, Blocks.dirt, 0, 2);
+        region.setBlock(x, y, z, Blocks.dirt, 0);
         for (int dy = 1; dy <= height; dy++) {
-            world.setBlock(x, y + dy, z, Blocks.log, 0, 2);
+            region.setBlock(x, y + dy, z, Blocks.log, 0);
         }
     }
 

@@ -63,6 +63,8 @@ public final class EhConfig {
     public static volatile int terrainCacheColumns = 256;
     /** G5: каждую N-ю колонку из пула пересчитать последовательно и сравнить; 0 — не проверять */
     public static volatile int terrainVerifyEvery = 0;
+    /** G6: предел колонок в графе украшения (рельеф в работе и готовые); при переполнении граф строится заново */
+    public static volatile int pipelineColumns = 1024;
 
     private EhConfig() {}
 
@@ -254,6 +256,14 @@ public final class EhConfig {
             1000000,
             "Debugging: every N-th column from the worker threads is computed again on the server thread and "
                 + "compared; differences are logged. 0 - off.");
+        pipelineColumns = c.getInt(
+            "pipelineColumns",
+            CATEGORY_GENERATION,
+            1024,
+            64,
+            65536,
+            "Generators with parallel decoration: columns held in memory by the decoration pipeline (terrain being "
+                + "decorated and finished columns); when exceeded, the pipeline starts over (same result, more work).");
     }
 
     public static boolean isVanillaWorldType(WorldType type) {

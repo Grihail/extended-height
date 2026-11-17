@@ -254,7 +254,16 @@ public abstract class MixinChunkLight {
 
     @Inject(method = "func_150809_p", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void eh$populateLight(CallbackInfo ci) {
-        if (eh$extendedRange() == null || !BatchedLight.enabled()) {
+        if (eh$extendedRange() == null) {
+            return;
+        }
+        // G6: чанк из конвейера украшения освещён до populate (в ванили свет без рельефа не бывает)
+        if (isLightPopulated && !isTerrainPopulated) {
+            isTerrainPopulated = true;
+            ci.cancel();
+            return;
+        }
+        if (!BatchedLight.enabled()) {
             return;
         }
         ci.cancel();

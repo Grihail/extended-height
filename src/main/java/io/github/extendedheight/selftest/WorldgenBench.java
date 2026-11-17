@@ -22,11 +22,13 @@ import net.minecraftforge.common.DimensionManager;
 
 import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.api.gen.IParallelDecorator;
 import io.github.extendedheight.api.gen.IParallelTerrain;
 import io.github.extendedheight.core.EhConfig;
 import io.github.extendedheight.core.GenProfiler;
 import io.github.extendedheight.core.GenProfiler.Stage;
 import io.github.extendedheight.core.MixinPlugin;
+import io.github.extendedheight.core.gen.DecoratePipeline;
 import io.github.extendedheight.core.gen.TerrainPool;
 import io.netty.buffer.Unpooled;
 
@@ -57,10 +59,15 @@ final class WorldgenBench {
         EhConfig.terrainVerifyEvery = Integer
             .parseInt(SelfTest.property("terrainVerifyEvery", "" + EhConfig.terrainVerifyEvery));
         EhConfig.terrainCacheColumns = Math.max(EhConfig.terrainCacheColumns, (size + 1) * (size + 1) + 64);
+        // G6: квадрат раунда с запасом по 5 колонок на окна украшения и свет
+        EhConfig.pipelineColumns = Math.max(EhConfig.pipelineColumns, 2 * (size + 12) * (size + 12) + 64);
+        this.spiral = "spiral".equals(SelfTest.property("order", "raster"));
     }
 
     /** G5: перед растром вся его область ставится в пул потоков рельефа */
     private final boolean prefetch;
+    /** Порядок генерации квадрата: растр или спираль от центра (проверка независимости от маршрута) */
+    private final boolean spiral;
 
     /** Измерения стенда; в baseline миксины выключены — только ванильный диапазон */
     static void preInit(boolean baseline) {
@@ -151,6 +158,18 @@ final class WorldgenBench {
                 TerrainPool.failed() == 0 && TerrainPool.verifyMismatches() == 0,
                 TerrainPool.stats());
         }
+        if (cps.currentChunkProvider instanceof IParallelDecorator) {
+            test.info(
+                "worldgen dim " + dim
+                    + " decoration pipeline: order "
+                    + (spiral ? "spiral" : "raster")
+                    + ", "
+                    + DecoratePipeline.stats());
+            test.check(
+                "decoration pipeline dim " + dim + ": no failures, columns equal a separate sequential run",
+                DecoratePipeline.failed() == 0 && DecoratePipeline.verifyMismatches() == 0,
+                DecoratePipeline.stats());
+        }
         // Итог: минимум и медиана замеренных раундов
         for (String key : measured.get(0)
             .keySet()) {
@@ -171,6 +190,37 @@ final class WorldgenBench {
                     v[v.length / 2],
                     v.length));
         }
+    }
+
+    /** Колонки квадрата (n+1)x(n+1): растр или спираль от центра наружу */
+    private List<int[]> order(int ox, int oz, int n) {
+        List<int[]> out = new ArrayList<>();
+        if (!spiral) {
+            for (int x = ox; x <= ox + n; x++) {
+                for (int z = oz; z <= oz + n; z++) {
+                    out.add(new int[] { x, z });
+                }
+            }
+            return out;
+        }
+        int cx = ox + n / 2, cz = oz + n / 2;
+        int x = cx, z = cz, dx = 1, dz = 0, len = 1;
+        while (out.size() < (n + 1) * (n + 1)) {
+            for (int rep = 0; rep < 2; rep++) {
+                for (int i = 0; i < len; i++) {
+                    if (x >= ox && x <= ox + n && z >= oz && z <= oz + n) {
+                        out.add(new int[] { x, z });
+                    }
+                    x += dx;
+                    z += dz;
+                }
+                int t = dx;
+                dx = -dz;
+                dz = t;
+            }
+            len++;
+        }
+        return out;
     }
 
     private Map<String, Double> round(WorldServer world, ChunkProviderServer cps, HeightRange range, int round,
@@ -201,10 +251,8 @@ final class WorldgenBench {
                 }
             }
         }
-        for (int x = ox; x <= ox + n; x++) {
-            for (int z = oz; z <= oz + n; z++) {
-                cps.loadChunk(x, z);
-            }
+        for (int[] p : order(ox, oz, n)) {
+            cps.loadChunk(p[0], p[1]);
         }
         long t1 = System.nanoTime();
         m.put("gen_ms", ms(t1 - t0) / generated);
