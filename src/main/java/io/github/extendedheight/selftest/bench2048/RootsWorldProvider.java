@@ -4,21 +4,23 @@ import net.minecraft.util.MathHelper;
 import net.minecraft.util.Vec3;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldProvider;
-import net.minecraft.world.biome.WorldChunkManagerHell;
+import net.minecraft.world.biome.BiomeGenBase;
 import net.minecraft.world.chunk.IChunkProvider;
 
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 import io.github.extendedheight.api.ExtendedHeight;
+import io.github.extendedheight.api.IBiomeAtProvider;
 import io.github.extendedheight.api.IVoidEffectsProvider;
 import io.github.extendedheight.api.VoidEffects;
 
 /** Измерение стенда «корни» (4263): генератор RootsChunkProvider, бледный серо-голубой туман */
-public class RootsWorldProvider extends WorldProvider implements IVoidEffectsProvider {
+public class RootsWorldProvider extends WorldProvider implements IVoidEffectsProvider, IBiomeAtProvider {
 
     @Override
     protected void registerWorldChunkManager() {
-        worldChunkMgr = new WorldChunkManagerHell(RootsChunkProvider.BIOME, 0.5F);
+        // Биомы зон «корней»; на клиенте сид 0, но биомы чанков приходят с сервера
+        worldChunkMgr = new RootsChunkManager(worldObj.getSeed());
     }
 
     @Override
@@ -60,5 +62,11 @@ public class RootsWorldProvider extends WorldProvider implements IVoidEffectsPro
     @Override
     public VoidEffects getVoidEffects(World world) {
         return VoidEffects.none();
+    }
+
+    @Override
+    public BiomeGenBase getBiome(World world, int x, int y, int z, BiomeGenBase columnBiome) {
+        // Полосы климата по высоте: без сида и шума сида, клиент считает сам
+        return RootsDecorator.biomeAt(columnBiome, x, y, z);
     }
 }

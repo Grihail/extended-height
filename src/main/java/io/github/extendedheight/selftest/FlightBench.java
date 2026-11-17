@@ -17,6 +17,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.audio.SoundCategory;
 import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.gui.GuiMainMenu;
+import net.minecraft.client.renderer.WorldRenderer;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.init.Blocks;
 import net.minecraft.server.MinecraftServer;
@@ -40,6 +41,7 @@ import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import io.github.extendedheight.ExtendedHeightMod;
 import io.github.extendedheight.api.ExtendedHeight;
+import io.github.extendedheight.client.RenderStats;
 import io.github.extendedheight.core.EhConfig;
 import io.github.extendedheight.core.GenProfiler;
 import io.github.extendedheight.core.MixinPlugin;
@@ -75,6 +77,8 @@ public final class FlightBench {
         final double startX, startY, startZ;
         final float yaw, pitch;
         final int moveTicks;
+        /** Сдвиг по высоте до ближайшего воздуха (отрезки «смотреть с места») */
+        double yShift;
 
         Segment(int index, String name, double dx, double dy, double dz, double speed, double startY, int moveTicks,
             float yaw, float pitch) {
@@ -97,7 +101,7 @@ public final class FlightBench {
         }
 
         double y(int t) {
-            return startY + dy * speed / 20.0 * t;
+            return startY + yShift + dy * speed / 20.0 * t;
         }
 
         double z(int t) {
@@ -154,7 +158,10 @@ public final class FlightBench {
 
     // ---- данные клиентского потока ----
     private long lastFrame;
-    /** Кадры: {метка, мс} */
+    private int lastBuilt;
+    private boolean screenshotFrame;
+    private long lastRebuild;
+    /** Кадры: {метка, мс, пересборок, мс пересборки} */
     private final List<double[]> frames = new ArrayList<>();
     private final AtomicIntegerArray serverLoads;
     private final AtomicIntegerArray clientLoads;
@@ -196,9 +203,26 @@ public final class FlightBench {
             // Пике на элитрах: ~60 блоков/с вниз на всю высоту
             new Segment(8, "down60", 0, -1, 0, 60.0, top, verticalTicks(top - bottom, 60.0, vertMax), 0, 90),
             // Стоять на месте: растёт ли цена тика со временем (трава под навесами, досветка)
-            new Segment(9, "hover", 0, 0, 0, 0.0, flightY, segTicks, 0, 0) };
+            new Segment(9, "hover", 0, 0, 0, 0.0, flightY, segTicks, 0, 0),
+            // Висеть на y 456 и смотреть вверх/вниз под 45°: край вертикального окна и туман
+            new Segment(10, "up45", 0, 0, 0, 0.0, 456, segTicks, -45, -45),
+            new Segment(11, "dn45", 0, 0, 0, 0.0, 456, segTicks, -45, 45),
+            // Почти в зенит с y 456 и вниз под 45° у верха мира
+            new Segment(12, "up80", 0, 0, 0, 0.0, 456, segTicks, -45, -80),
+            new Segment(13, "top45", 0, 0, 0, 0.0, maxY - 60, segTicks, -45, 45),
+            // Глубоко под ландшафтом: взгляд по горизонту и вниз
+            new Segment(14, "cave0", 0, 0, 0, 0.0, -246, segTicks, -45, 0),
+            new Segment(15, "cave60", 0, 0, 0, 0.0, -246, segTicks, -45, 60),
+            new Segment(16, "caveup", 0, 0, 0, 0.0, -246, segTicks, -45, -45),
+            // У верха мира под открытым небом: взгляд вверх — обычное небо
+            new Segment(17, "topup", 0, 0, 0, 0.0, maxY - 60, segTicks, -45, -45),
+            // Осмотр: стоянки в других областях и на других высотах (снимки биомов)
+            new Segment(18, "look1", 0, 0, 0, 0.0, -250, segTicks, 0, 0),
+            new Segment(19, "look2", 0, 0, 0, 0.0, 250, segTicks, 0, 0),
+            new Segment(20, "look3", 0, 0, 0, 0.0, -700, segTicks, 0, 0) };
         for (Segment s : all) {
-            if (filter.isEmpty() || filter.contains(s.name)) {
+            // По умолчанию — прежние 10 отрезков; стоянки для снимков только по явному выбору
+            if (filter.isEmpty() && s.index < 10 || filter.contains(s.name)) {
                 segments.add(s);
             }
         }
@@ -242,6 +266,8 @@ public final class FlightBench {
         // Без звука: OpenAL падал посреди прогона (куча 6 ГиБ), замеру звук не нужен
         mc.gameSettings.setSoundLevel(SoundCategory.MASTER, 0.0F);
         mc.gameSettings.renderDistanceChunks = viewDistance;
+        // Яркость на максимум: на снимках видно мир под навесами корней
+        mc.gameSettings.gammaSetting = 1.0F;
         mc.gameSettings.limitFramerate = Integer.parseInt(SelfTest.property("fpsLimit", "260"));
         mc.gameSettings.enableVsync = Boolean.parseBoolean(SelfTest.property("vsync", "false"));
         Display.setVSyncEnabled(mc.gameSettings.enableVsync);
@@ -388,10 +414,19 @@ public final class FlightBench {
         }
         long now = System.nanoTime();
         int tag = phaseTag;
-        if (lastFrame != 0 && tag >= 0) {
-            frames.add(new double[] { tag, (now - lastFrame) / 1e6 });
+        // Пересборки рендер-чанков за прошлый кадр (счётчик ванили)
+        int built = WorldRenderer.chunksUpdated;
+        // Счётчик обнуляется раз в секунду вместе с FPS
+        int delta = built >= lastBuilt ? built - lastBuilt : built;
+        long rebuild = RenderStats.rebuildNanos;
+        // Кадр с записью снимка экрана (PNG на диск) в замер не идёт
+        if (lastFrame != 0 && tag >= 0 && !screenshotFrame) {
+            frames.add(new double[] { tag, (now - lastFrame) / 1e6, delta, (rebuild - lastRebuild) / 1e6 });
         }
+        screenshotFrame = false;
         lastFrame = now;
+        lastBuilt = built;
+        lastRebuild = rebuild;
     }
 
     @SubscribeEvent
@@ -405,7 +440,7 @@ public final class FlightBench {
             if ((state == State.WARM || state == State.MOVE) && mc.thePlayer != null) {
                 Segment s = segments.get(segIndex);
                 int t = state == State.MOVE ? moveTick : 0;
-                place(mc.thePlayer, s.x(t), s.y(t), s.z(t), s.yaw, s.pitch);
+                place(mc.thePlayer, s.x(t), s.y(t), s.z(t), yawAt(s, t), pitchAt(s, t));
             }
             return;
         }
@@ -418,6 +453,16 @@ public final class FlightBench {
             report.check("flight " + state + " without exception", false, t);
             finish(mc);
         }
+    }
+
+    /** Стоянка: камера поворачивается на 60° каждые 5 с — снимки разных сторон */
+    private static float yawAt(Segment s, int t) {
+        return s.speed == 0 ? s.yaw + 60 * (t / 100) : s.yaw;
+    }
+
+    /** Стоянка: после первых 5 с камера смотрит чуть вниз */
+    private static float pitchAt(Segment s, int t) {
+        return s.speed == 0 && t >= 100 ? 25 : s.pitch;
     }
 
     private static void place(EntityClientPlayerMP p, double x, double y, double z, float yaw, float pitch) {
@@ -516,6 +561,17 @@ public final class FlightBench {
                 beginSegment(mc, 0);
                 return;
             case WARM:
+                Segment warm = segments.get(segIndex);
+                if (stateTicks == warmTicks / 2 && warm.speed == 0 && !"hover".equals(warm.name)) {
+                    // Камера не в камне: ближайший по высоте воздух вокруг точки старта
+                    warm.yShift = airShift(mc.theWorld, warm.startX, warm.startY, warm.startZ);
+                    // Полдень: цвет неба и тумана одинаков между прогонами
+                    serverTasks.add(
+                        () -> MinecraftServer.getServer()
+                            .worldServerForDimension(0)
+                            .setWorldTime(6000));
+                    report.info(String.format(Locale.ROOT, "flight %s: camera y %.1f", warm.name, warm.y(0)));
+                }
                 if (stateTicks < warmTicks) {
                     return;
                 }
@@ -534,9 +590,20 @@ public final class FlightBench {
                 }
                 if (moveTick == s.moveTicks / 2) {
                     // Середина отрезка: камера внутри мира, вертикальное окно рендера уже сдвигалось
+                    screenshotFrame = true;
                     ScreenShotHelper.saveScreenshot(
                         mc.mcDataDir,
                         "flight-" + s.name + "-mid.png",
+                        mc.displayWidth,
+                        mc.displayHeight,
+                        mc.getFramebuffer());
+                }
+                if (s.speed == 0 && moveTick % 100 == 90
+                    || s.dy != 0 && (moveTick == s.moveTicks / 4 || moveTick == s.moveTicks * 3 / 4)) {
+                    // Доп. снимки: стороны на стоянке, четверти вертикали
+                    ScreenShotHelper.saveScreenshot(
+                        mc.mcDataDir,
+                        "flight-" + s.name + "-t" + moveTick + ".png",
                         mc.displayWidth,
                         mc.displayHeight,
                         mc.getFramebuffer());
@@ -750,6 +817,8 @@ public final class FlightBench {
         overs(p + "server_ticks_over", ms);
         report.benchLine(String.format(Locale.ROOT, "%sserver_stall in_tick_ms=%.0f", p, stallMs()));
         stats(p + "client_frame", framesOf(moveTag));
+        overs(p + "client_frames_over", framesOf(moveTag));
+        rebuilds(p, moveTag, s.moveTicks / 20.0);
         stats(p + "warm_frame", framesOf(warmTag));
         double seconds = s.moveTicks / 20.0;
         int gen = serverLoads.get(moveTag), recv = clientLoads.get(moveTag);
@@ -883,6 +952,57 @@ public final class FlightBench {
         return v;
     }
 
+    /** Сдвиг по y до точки, вокруг которой куб 9×9×9 из воздуха; 0 — не найдено */
+    private static double airShift(World world, double x, double y, double z) {
+        int bx = MathHelper.floor_double(x), by = MathHelper.floor_double(y), bz = MathHelper.floor_double(z);
+        for (int d = 0; d < 300; d++) {
+            for (int sign = 1; sign >= -1; sign -= 2) {
+                int cy = by + d * sign;
+                if (isAirCube(world, bx, cy, bz, 4)) {
+                    return cy - by;
+                }
+            }
+        }
+        return 0;
+    }
+
+    private static boolean isAirCube(World world, int x, int y, int z, int r) {
+        for (int dx = -r; dx <= r; dx++) {
+            for (int dy = -r; dy <= r; dy++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    if (world.getBlock(x + dx, y + dy, z + dz) != Blocks.air) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Пересборки рендер-чанков: в секунду и наибольшее число за кадр */
+    private void rebuilds(String p, int tag, double seconds) {
+        int total = 0, max = 0;
+        double ms = 0, maxMs = 0;
+        for (double[] f : frames) {
+            if ((int) f[0] == tag) {
+                total += (int) f[2];
+                max = Math.max(max, (int) f[2]);
+                ms += f[3];
+                maxMs = Math.max(maxMs, f[3]);
+            }
+        }
+        report.benchLine(
+            String.format(
+                Locale.ROOT,
+                "%schunk_rebuilds total=%d per_s=%.0f max_per_frame=%d ms_per_s=%.1f max_ms_per_frame=%.1f",
+                p,
+                total,
+                total / seconds,
+                max,
+                ms / seconds,
+                maxMs));
+    }
+
     private static double[] column(List<double[]> rows, int col) {
         double[] v = new double[rows.size()];
         for (int i = 0; i < v.length; i++) {
@@ -948,14 +1068,16 @@ public final class FlightBench {
             report.info("flight: cannot write flight-ticks.txt: " + e);
         }
         try (PrintWriter out = new PrintWriter(new File("flight-frames.txt"), "UTF-8")) {
-            out.println("# segment phase frame_ms");
+            out.println("# segment phase frame_ms rebuilds rebuild_ms");
             for (double[] f : frames) {
                 out.printf(
                     Locale.ROOT,
-                    "%s %s %.3f%n",
+                    "%s %s %.3f %d %.3f%n",
                     segmentName((int) f[0]),
                     (int) f[0] % 2 == 1 ? "move" : "warm",
-                    f[1]);
+                    f[1],
+                    (int) f[2],
+                    f[3]);
             }
         } catch (IOException e) {
             report.info("flight: cannot write flight-frames.txt: " + e);

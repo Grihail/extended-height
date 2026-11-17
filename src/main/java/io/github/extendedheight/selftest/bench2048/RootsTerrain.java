@@ -17,6 +17,12 @@ public final class RootsTerrain {
         this.density = new RootsDensity(seed);
     }
 
+    /** Зона столбца клетки 4×4 с координатами (x >> 2, z >> 2) */
+    byte columnZone(int cellX, int cellZ) {
+        return density.zones()
+            .column(cellX, cellZ);
+    }
+
     /** Дешёвый пропуск заведомо пустой секции; здесь всегда true — пустоту отсекает fillSection */
     public boolean mayContainBlocks(int cx, int sy, int cz) {
         return true;
@@ -47,7 +53,7 @@ public final class RootsTerrain {
                     while (end < 15 && codes[(end + 1) << 8 | z << 4 | x] == code) {
                         end++;
                     }
-                    out.fillColumn(x, z, y, end, block(code), 0);
+                    out.fillColumn(x, z, y, end, block(code), meta(code));
                     y = end + 1;
                 }
             }
@@ -64,8 +70,26 @@ public final class RootsTerrain {
                 return Blocks.grass;
             case RootsDensity.MOSS:
                 return Blocks.mossy_cobblestone;
+            case RootsDensity.SAND:
+                return Blocks.sand;
+            case RootsDensity.SANDSTONE:
+                return Blocks.sandstone;
+            case RootsDensity.SNOW:
+                return Blocks.snow;
+            case RootsDensity.PODZOL:
+            case RootsDensity.COARSE:
+                return Blocks.dirt;
+            case RootsDensity.MYCELIUM:
+                return Blocks.mycelium;
+            case RootsDensity.GRAVEL:
+                return Blocks.gravel;
             default:
                 return Blocks.air;
         }
+    }
+
+    /** Мета кода: подзол — земля 2, грубая земля — 1 */
+    static int meta(byte code) {
+        return code == RootsDensity.PODZOL ? 2 : code == RootsDensity.COARSE ? 1 : 0;
     }
 }

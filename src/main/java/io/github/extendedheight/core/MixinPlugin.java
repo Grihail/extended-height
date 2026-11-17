@@ -136,6 +136,8 @@ public class MixinPlugin implements IMixinConfigPlugin {
             return !DISABLED && hodgepodgeSpawningPresent();
         }
         if (ANGELICA && (mixinClassName.endsWith(".client.MixinRenderGlobal")
+            || mixinClassName.endsWith(".client.MixinRenderGlobalSky")
+            || mixinClassName.endsWith(".client.MixinEntityRendererFogTint")
             || mixinClassName.endsWith(".client.MixinEntityRendererDistance"))) {
             return false;
         }

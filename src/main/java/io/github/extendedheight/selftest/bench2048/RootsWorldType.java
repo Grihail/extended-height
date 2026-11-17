@@ -2,16 +2,17 @@ package io.github.extendedheight.selftest.bench2048;
 
 import net.minecraft.world.World;
 import net.minecraft.world.WorldType;
+import net.minecraft.world.biome.BiomeGenBase;
 import net.minecraft.world.biome.WorldChunkManager;
-import net.minecraft.world.biome.WorldChunkManagerHell;
 import net.minecraft.world.chunk.IChunkProvider;
 
 import io.github.extendedheight.api.ExtendedHeight;
+import io.github.extendedheight.api.IBiomeAtProvider;
 import io.github.extendedheight.api.IVoidEffectsProvider;
 import io.github.extendedheight.api.VoidEffects;
 
 /** Тип мира стенда «корни» (level-type ehbench2048): сеть каменных корней на всю высоту */
-public final class RootsWorldType extends WorldType implements IVoidEffectsProvider {
+public final class RootsWorldType extends WorldType implements IVoidEffectsProvider, IBiomeAtProvider {
 
     public static final String NAME = "ehbench2048";
 
@@ -37,7 +38,8 @@ public final class RootsWorldType extends WorldType implements IVoidEffectsProvi
 
     @Override
     public WorldChunkManager getChunkManager(World world) {
-        return new WorldChunkManagerHell(RootsChunkProvider.BIOME, 0.5F);
+        // Биомы зон «корней», а не один лес
+        return new RootsChunkManager(world.getSeed());
     }
 
     @Override
@@ -55,5 +57,11 @@ public final class RootsWorldType extends WorldType implements IVoidEffectsProvi
     public VoidEffects getVoidEffects(World world) {
         // Рельеф до самого дна: затемнение и частицы пустоты не нужны
         return VoidEffects.none();
+    }
+
+    @Override
+    public BiomeGenBase getBiome(World world, int x, int y, int z, BiomeGenBase columnBiome) {
+        // Полосы климата по высоте: без сида и шума сида, клиент считает сам
+        return RootsDecorator.biomeAt(columnBiome, x, y, z);
     }
 }
