@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.audio.SoundCategory;
 import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.gui.GuiMainMenu;
 import net.minecraft.entity.player.EntityPlayerMP;
@@ -21,6 +22,8 @@ import net.minecraft.init.Blocks;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.integrated.IntegratedServer;
 import net.minecraft.util.ChatComponentText;
+import net.minecraft.util.MathHelper;
+import net.minecraft.world.ChunkCoordIntPair;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
 import net.minecraft.world.WorldSettings;
@@ -39,7 +42,9 @@ import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.core.EhConfig;
 import io.github.extendedheight.core.GenProfiler;
 import io.github.extendedheight.core.MixinPlugin;
+import io.github.extendedheight.core.gen.DecoratePipeline;
 import io.github.extendedheight.core.gen.PregenScheduler;
+import io.github.extendedheight.core.gen.TerrainPool;
 import io.github.extendedheight.net.ExtPackets;
 import io.github.extendedheight.selftest.bench2048.RootsWorldType;
 
@@ -229,6 +234,8 @@ public final class FlightBench {
         if (!light.isEmpty()) {
             EhConfig.batchedEmitterLight = "batched".equals(light);
         }
+        // Без звука: OpenAL падал посреди прогона (куча 6 ГиБ), замеру звук не нужен
+        mc.gameSettings.setSoundLevel(SoundCategory.MASTER, 0.0F);
         mc.gameSettings.renderDistanceChunks = viewDistance;
         mc.gameSettings.limitFramerate = Integer.parseInt(SelfTest.property("fpsLimit", "260"));
         mc.gameSettings.enableVsync = Boolean.parseBoolean(SelfTest.property("vsync", "false"));
@@ -293,6 +300,16 @@ public final class FlightBench {
         }
         inTick = false;
         serverTickCount.incrementAndGet();
+        // Телепорт стенда — прыжок пакетом движения: ваниль выгрузит старый чанк вместе с игроком, переносим сразу
+        if (server != null) {
+            for (Object o : server.getConfigurationManager().playerEntityList) {
+                EntityPlayerMP p = (EntityPlayerMP) o;
+                if (p.addedToChunk && (p.chunkCoordX != MathHelper.floor_double(p.posX / 16.0D)
+                    || p.chunkCoordZ != MathHelper.floor_double(p.posZ / 16.0D))) {
+                    p.worldObj.updateEntityWithOptionalForce(p, false);
+                }
+            }
+        }
         Runnable task;
         while ((task = serverTasks.poll()) != null) {
             task.run();
@@ -575,12 +592,13 @@ public final class FlightBench {
         }
         return String.format(
             Locale.ROOT,
-            "column nonAir %d of %d, chunk empty %s terrainPop %s lightPop %s sections %d",
+            "column nonAir %d of %d, chunk empty %s terrainPop %s lightPop %s sendable %s sections %d",
             nonAir,
             maxY - minY + 1,
             c.isEmpty(),
             c.isTerrainPopulated,
             c.isLightPopulated,
+            c.func_150802_k(),
             sections);
     }
 
@@ -641,8 +659,50 @@ public final class FlightBench {
                     + ", range "
                     + ExtendedHeight.getRange(ws)
                     + ", "
-                    + column(ws, serverX, serverZ));
+                    + column(ws, serverX, serverZ)
+                    + ", player send queue "
+                    + sendQueue(ws));
         });
+    }
+
+    /** Очередь чанков игрока к отправке: всего и сколько из них уже можно отправить */
+    private static String sendQueue(WorldServer ws) {
+        if (ws.playerEntities.isEmpty()) {
+            return "-";
+        }
+        EntityPlayerMP p = (EntityPlayerMP) ws.playerEntities.get(0);
+        int total = 0, loaded = 0, sendable = 0;
+        for (Object o : p.loadedChunks) {
+            ChunkCoordIntPair c = (ChunkCoordIntPair) o;
+            total++;
+            if (ws.theChunkProviderServer.chunkExists(c.chunkXPos, c.chunkZPos)) {
+                loaded++;
+                if (ws.getChunkFromChunkCoords(c.chunkXPos, c.chunkZPos)
+                    .func_150802_k()) {
+                    sendable++;
+                }
+            }
+        }
+        // Ваниль шлёт чанки из onUpdate игрока, а его зовёт только при загруженных чанках ±32 блока
+        int x = (int) Math.floor(p.posX), z = (int) Math.floor(p.posZ);
+        return total + " (loaded "
+            + loaded
+            + ", sendable "
+            + sendable
+            + "), player at "
+            + x
+            + " "
+            + (int) Math.floor(p.posY)
+            + " "
+            + z
+            + " area32 "
+            + ws.checkChunksExist(x - 32, 0, z - 32, x + 32, 0, z + 32)
+            + " inWorldList "
+            + ws.loadedEntityList.contains(p)
+            + " dead "
+            + p.isDead
+            + " addedToChunk "
+            + p.addedToChunk;
     }
 
     private static void chat(Minecraft mc, String text) {
@@ -735,6 +795,8 @@ public final class FlightBench {
                 mc.theWorld.getChunkProvider()
                     .getLoadedChunkCount(),
                 PregenScheduler.generated()));
+        // Конвейер G6 и пул: накопительно с запуска
+        report.benchLine(p + "pipeline " + DecoratePipeline.stats() + " pool_queue=" + TerrainPool.queueSize());
     }
 
     /** Стоимость генерации по профайлеру: на чанк и на секцию */

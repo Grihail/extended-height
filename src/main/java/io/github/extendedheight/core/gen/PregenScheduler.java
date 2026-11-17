@@ -140,6 +140,7 @@ public final class PregenScheduler {
             .getViewDistance();
         players.keySet()
             .retainAll(server.getConfigurationManager().playerEntityList);
+        updateFocus(server);
         for (WorldServer world : server.worldServers) {
             // Только расширенные измерения: ванильные миры работают на ванильном коде (решение В8)
             if (world.playerEntities.isEmpty() || !ExtendedHeight.isExtended(world)) {
@@ -158,6 +159,26 @@ public final class PregenScheduler {
         if (tick % 20 == 0) {
             cleanup(server, view);
         }
+    }
+
+    /** Колонки игроков расширенных измерений для приоритета задач пула: ближние к игроку считаются первыми */
+    private static void updateFocus(MinecraftServer server) {
+        List<Integer> cols = new ArrayList<>();
+        for (WorldServer world : server.worldServers) {
+            if (!ExtendedHeight.isExtended(world)) {
+                continue;
+            }
+            for (Object o : world.playerEntities) {
+                EntityPlayerMP p = (EntityPlayerMP) o;
+                cols.add((int) Math.floor(p.posX) >> 4);
+                cols.add((int) Math.floor(p.posZ) >> 4);
+            }
+        }
+        int[] f = new int[cols.size()];
+        for (int i = 0; i < f.length; i++) {
+            f[i] = cols.get(i);
+        }
+        TerrainPool.setFocus(f);
     }
 
     /** Сглаженная скорость игрока, блоков за тик */
@@ -208,6 +229,12 @@ public final class PregenScheduler {
         }
         // Дальние первыми снимаются с конца
         Collections.sort(st.queue, (a, b) -> Long.compare(b[0], a[0]));
+        // Высокий мир: n колонок света держат рельеф ≈ (√n + 4)², в работе — часть запаса
+        int limit = GenBudget.queue(ExtendedHeight.getRange(world));
+        if (st.queue.size() > limit) {
+            st.queue.subList(0, st.queue.size() - limit)
+                .clear();
+        }
         // G5: рельеф всей очереди — в пул потоков сразу, ближние первыми
         if (cps.currentChunkProvider instanceof IParallelTerrain) {
             IParallelTerrain terrain = (IParallelTerrain) cps.currentChunkProvider;
@@ -227,13 +254,16 @@ public final class PregenScheduler {
         while (!st.queue.isEmpty()) {
             long t = System.nanoTime();
             if (t >= deadline || t + chunkNanos > slackEnd) {
+                // Оценка после одного дорогого чанка не должна запретить генерацию навсегда
+                chunkNanos *= 0.95;
                 break;
             }
-            long[] c = st.queue.remove(st.queue.size() - 1);
-            int x = (int) c[1], z = (int) c[2];
-            if (cps.chunkExists(x, z)) {
-                continue;
+            int i = nextReady(world, cps, st.queue);
+            if (i < 0) {
+                break;
             }
+            long[] c = st.queue.remove(i);
+            int x = (int) c[1], z = (int) c[2];
             Chunk chunk = cps.loadChunk(x, z);
             generatedTotal++;
             mine.add(ChunkCoordIntPair.chunkXZ2Int(x, z));
@@ -247,6 +277,26 @@ public final class PregenScheduler {
             }
         }
         return deadline;
+    }
+
+    /** Ближайший кандидат, которого не придётся ждать у пула; уже загруженные убираются; -1 — таких нет */
+    private static int nextReady(WorldServer world, ChunkProviderServer cps, List<long[]> queue) {
+        IParallelTerrain terrain = cps.currentChunkProvider instanceof IParallelTerrain
+            ? (IParallelTerrain) cps.currentChunkProvider
+            : null;
+        for (int i = queue.size() - 1; i >= 0; i--) {
+            long[] c = queue.get(i);
+            int x = (int) c[1], z = (int) c[2];
+            if (cps.chunkExists(x, z)) {
+                queue.remove(i);
+                continue;
+            }
+            // Пул ещё считает: главный поток не ждёт, берём следующий
+            if (terrain == null || TerrainPool.isReady(world, terrain, x, z)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static void lightAround(ChunkProviderServer cps, int x, int z) {
@@ -308,10 +358,11 @@ public final class PregenScheduler {
                     far.add(new long[] { d, key });
                 }
             }
-            // Сверх лимита — самые дальние
-            if (far.size() > EhConfig.maxPreparedChunks) {
+            // Сверх лимита — самые дальние; лимит урезан по памяти для высоких миров
+            int max = GenBudget.columns(EhConfig.maxPreparedChunks, ExtendedHeight.getRange(world));
+            if (far.size() > max) {
                 far.sort((p, q) -> Long.compare(q[0], p[0]));
-                for (int i = 0; i < far.size() - EhConfig.maxPreparedChunks; i++) {
+                for (int i = 0; i < far.size() - max; i++) {
                     long key = far.get(i)[1];
                     world.theChunkProviderServer.unloadChunksIfNotNearSpawn((int) key, (int) (key >> 32));
                     mine.remove(key);

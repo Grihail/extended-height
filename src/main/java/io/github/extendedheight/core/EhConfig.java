@@ -65,6 +65,8 @@ public final class EhConfig {
     public static volatile int terrainVerifyEvery = 0;
     /** G6: предел колонок в графе украшения (рельеф в работе и готовые); при переполнении граф строится заново */
     public static volatile int pipelineColumns = 1024;
+    /** Тип мира стенда «корни 2048» в меню создания мира */
+    public static volatile boolean benchmarkWorldType = true;
 
     private EhConfig() {}
 
@@ -264,6 +266,12 @@ public final class EhConfig {
             65536,
             "Generators with parallel decoration: columns held in memory by the decoration pipeline (terrain being "
                 + "decorated and finished columns); when exceeded, the pipeline starts over (same result, more work).");
+        benchmarkWorldType = c.getBoolean(
+            "benchmarkWorldType",
+            CATEGORY_GENERATION,
+            true,
+            "Adds the benchmark world type \"Roots 2048\" (y -1024..1023, stone roots through the whole height) to the "
+                + "world creation menu. Needs a restart.");
     }
 
     public static boolean isVanillaWorldType(WorldType type) {

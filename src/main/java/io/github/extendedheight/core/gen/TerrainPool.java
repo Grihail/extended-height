@@ -5,8 +5,10 @@ import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.PriorityBlockingQueue;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -91,13 +93,7 @@ public final class TerrainPool {
                 executor.shutdownNow();
             }
             AtomicInteger counter = new AtomicInteger();
-            ThreadPoolExecutor e = new ThreadPoolExecutor(
-                n,
-                n,
-                30,
-                TimeUnit.SECONDS,
-                new LinkedBlockingQueue<>(),
-                r -> new TerrainThread(r, counter.incrementAndGet()));
+            ThreadPoolExecutor e = new PrioPool(n, r -> new TerrainThread(r, counter.incrementAndGet()));
             e.allowCoreThreadTimeOut(true);
             executor = e;
             executorThreads = n;
@@ -105,9 +101,102 @@ public final class TerrainPool {
         return executor;
     }
 
+    /** Приоритет без игроков и для задач без колонки */
+    private static final int DEFAULT_PRIORITY = 1000;
+    /** Колонки игроков (x, z парами) — ближние задачи первыми; пишет главный поток */
+    private static volatile int[] focus = new int[0];
+    /** Колонка, которую ждёт главный поток: её окрестность первой */
+    private static volatile long urgent = Long.MIN_VALUE;
+
+    /** Пул с очередью по приоритету: меньше — раньше, при равных — по порядку постановки */
+    static final class PrioPool extends ThreadPoolExecutor {
+
+        PrioPool(int n, ThreadFactory factory) {
+            super(n, n, 30, TimeUnit.SECONDS, new PriorityBlockingQueue<>(), factory);
+        }
+
+        @Override
+        public void execute(Runnable r) {
+            super.execute(r instanceof Task ? r : new Task(r, DEFAULT_PRIORITY));
+        }
+    }
+
+    /** Задача с приоритетом в очереди пула */
+    static final class Task implements Runnable, Comparable<Task> {
+
+        private static final AtomicLong SEQ = new AtomicLong();
+        private final Runnable r;
+        private final long order;
+
+        Task(Runnable r, int priority) {
+            this.r = r;
+            this.order = (long) priority << 40 | SEQ.getAndIncrement() & 0xFF_FFFF_FFFFL;
+        }
+
+        @Override
+        public void run() {
+            r.run();
+        }
+
+        @Override
+        public int compareTo(Task o) {
+            return Long.compare(order, o.order);
+        }
+    }
+
+    /** Исполнитель задач колонки: приоритет считается при постановке (когда готовы зависимости) */
+    static Executor near(ThreadPoolExecutor pool, int cx, int cz) {
+        return r -> pool.execute(new Task(r, priority(cx, cz)));
+    }
+
+    /** 0 — у колонки, которую ждут; иначе расстояние до ближайшего игрока + 1 */
+    static int priority(int cx, int cz) {
+        long u = urgent;
+        if (u != Long.MIN_VALUE && Math.max(Math.abs((int) (u >> 32) - cx), Math.abs((int) u - cz)) <= 2) {
+            return 0;
+        }
+        int[] f = focus;
+        if (f.length == 0) {
+            return DEFAULT_PRIORITY;
+        }
+        int best = Integer.MAX_VALUE;
+        for (int i = 0; i + 1 < f.length; i += 2) {
+            best = Math.min(best, Math.max(Math.abs(f[i] - cx), Math.abs(f[i + 1] - cz)));
+        }
+        return Math.min(best, 1 << 22) + 1;
+    }
+
+    /** Расстояние Чебышёва до ближайшего игрока в колонках; без игроков — бесконечно */
+    static int focusDistance(int cx, int cz) {
+        int[] f = focus;
+        int best = Integer.MAX_VALUE;
+        for (int i = 0; i + 1 < f.length; i += 2) {
+            best = Math.min(best, Math.max(Math.abs(f[i] - cx), Math.abs(f[i + 1] - cz)));
+        }
+        return best;
+    }
+
+    /** Главный поток: колонки игроков */
+    public static void setFocus(int[] columns) {
+        focus = columns;
+    }
+
+    /** Главный поток ждёт колонку (или Long.MIN_VALUE — не ждёт) */
+    static void setUrgent(long key) {
+        urgent = key;
+    }
+
     /** Пул для конвейера G6; null — пул выключен */
     static ThreadPoolExecutor executorOrNull() {
         return executor();
+    }
+
+    /** Задач в очереди пула (для стенда); 0 — пула нет */
+    public static int queueSize() {
+        ThreadPoolExecutor e = executor;
+        return e == null ? 0
+            : e.getQueue()
+                .size();
     }
 
     /** Стресс-проверка: случайная задержка рабочего потока */
@@ -188,6 +277,20 @@ public final class TerrainPool {
         ORDER.add(new long[] { dim, k });
         CACHED.incrementAndGet();
         submitted.incrementAndGet();
+    }
+
+    /** Вставка колонки не будет ждать пул: она досчитана или пул выключен */
+    public static boolean isReady(World world, IParallelTerrain terrain, int cx, int cz) {
+        if (executor() == null) {
+            return true;
+        }
+        if (terrain instanceof IParallelDecorator) {
+            return DecoratePipeline.isReady(world, cx, cz);
+        }
+        ConcurrentHashMap<Long, Future<ExtendedChunkPrimer>> m = CACHE.get(world.provider.dimensionId);
+        Future<ExtendedChunkPrimer> f = m == null ? null : m.get(key(cx, cz));
+        // Не поставлена (кэш полон) — рельеф G5 дёшев, считается здесь
+        return f == null || f.isDone();
     }
 
     private static boolean evictOldest() {

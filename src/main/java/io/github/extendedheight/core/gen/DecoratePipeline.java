@@ -15,15 +15,19 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicLong;
 
 import net.minecraft.block.Block;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityList;
+import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.init.Blocks;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraft.util.MathHelper;
 import net.minecraft.world.World;
 import net.minecraft.world.biome.BiomeGenBase;
 import net.minecraft.world.chunk.Chunk;
@@ -55,7 +59,8 @@ public final class DecoratePipeline {
     private static final AtomicLong terrainNanos = new AtomicLong(), windowNanos = new AtomicLong(),
         lightNanos = new AtomicLong();
     private static final AtomicLong ready = new AtomicLong(), waited = new AtomicLong(), waitNanos = new AtomicLong(),
-        repeated = new AtomicLong(), resets = new AtomicLong(), failed = new AtomicLong();
+        repeated = new AtomicLong(), resets = new AtomicLong(), failed = new AtomicLong(), trims = new AtomicLong(),
+        released = new AtomicLong(), isolatedGraphs = new AtomicLong(), skipped = new AtomicLong();
     private static final AtomicLong verified = new AtomicLong(), verifyMismatches = new AtomicLong();
     private static long provideCount;
 
@@ -82,25 +87,56 @@ public final class DecoratePipeline {
         return e != null ? e : Runnable::run;
     }
 
+    /** Чистка не чаще: она обходит весь граф */
+    private static final long TRIM_NANOS = 250_000_000L;
+
+    /** Ближе к игроку колонки нужны скоро: дальность, кольцо генерации заранее и упреждение по скорости */
+    private static int keepRadius() {
+        MinecraftServer server = MinecraftServer.getServer();
+        int view = server == null || server.getConfigurationManager() == null ? 8
+            : server.getConfigurationManager()
+                .getViewDistance();
+        return view + EhConfig.pregenRadius + 8;
+    }
+
     /** Колонка понадобится скоро: поставить её граф в пул (без пула ничего не делает) */
     public static void prefetch(World world, IParallelDecorator gen, int cx, int cz) {
         if (TerrainPool.executorOrNull() == null) {
             return;
         }
         Graph g = graph(world, gen);
-        if (g.size() > EhConfig.pipelineColumns) {
-            // Переполнение (ушли далеко от поставленного): начинаем граф заново, результат тот же
+        int budget = GenBudget.pipeline(g.range);
+        long now = System.nanoTime();
+        if (g.size() > budget && now - g.lastTrim > TRIM_NANOS) {
+            // Переполнение: отпускаем колонки далеко от всех игроков, которые никто не ждёт
+            g.lastTrim = now;
+            trims.incrementAndGet();
+            g.trim(keepRadius());
+        }
+        if (g.size() > 2 * budget) {
+            // Всё ещё в работе: новый граф (результат тот же), колонки в работе и готовые переходят в него
             resets.incrementAndGet();
-            g.cancel();
-            g = new Graph(g.seed, g.range, g.sky, gen, executor());
+            Graph next = new Graph(g.seed, g.range, g.sky, gen, executor());
+            next.inherit(g);
+            g = next;
             GRAPHS.put(world.provider.dimensionId, g);
         }
-        g.l(cx, cz);
+        g.prefetch(cx, cz);
+    }
+
+    /** Колонка поставлена и досчитана: вставка не будет ждать */
+    static boolean isReady(World world, int cx, int cz) {
+        Graph g = GRAPHS.get(world.provider.dimensionId);
+        return g != null && g.isReady(cx, cz);
     }
 
     /** Чанк колонки: готовый из графа (или дождаться), повторный запрос — отдельным расчётом */
     public static Chunk provide(World world, IParallelDecorator gen, int cx, int cz) {
         Graph g = graph(world, gen);
+        if (TerrainPool.executorOrNull() != null && !g.isKnown(cx, cz)) {
+            // Не поставлена заранее (телепорт, вход): весь видимый квадрат в пул сразу, иначе колонки ждут по одной
+            prefetchAroundPlayers(world, g);
+        }
         CompletableFuture<Ready> f = g.take(cx, cz);
         Ready r = null;
         if (f == null) {
@@ -108,6 +144,8 @@ public final class DecoratePipeline {
         } else {
             boolean done = f.isDone();
             long t0 = System.nanoTime();
+            // Задачи этой окрестности, которые встанут в очередь, пойдут первыми
+            TerrainPool.setUrgent(key(cx, cz));
             try {
                 r = f.join();
             } catch (CompletionException | CancellationException ex) {
@@ -126,11 +164,14 @@ public final class DecoratePipeline {
             }
         }
         if (r == null) {
-            r = isolated(world, gen, cx, cz);
+            // Повтор или сбой: отдельный граф в пуле (окрестность 5×5 параллельно)
+            TerrainPool.setUrgent(key(cx, cz));
+            r = isolated(world, gen, cx, cz, executor());
         }
+        TerrainPool.setUrgent(Long.MIN_VALUE);
         Chunk chunk = assemble(world, r, cx, cz);
         if (EhConfig.terrainVerifyEvery > 0 && ++provideCount % EhConfig.terrainVerifyEvery == 0) {
-            String d = TerrainPool.diff(chunk, assemble(world, isolated(world, gen, cx, cz), cx, cz));
+            String d = TerrainPool.diff(chunk, assemble(world, isolated(world, gen, cx, cz, Runnable::run), cx, cz));
             verified.incrementAndGet();
             if (d != null) {
                 verifyMismatches.incrementAndGet();
@@ -142,14 +183,35 @@ public final class DecoratePipeline {
         return chunk;
     }
 
-    /** Колонка отдельным графом в этом потоке: тот же результат, что у общего графа */
-    private static Ready isolated(World world, IParallelDecorator gen, int cx, int cz) {
-        Graph g = new Graph(
-            world.getSeed(),
-            ExtendedHeight.getRange(world),
-            !world.provider.hasNoSky,
-            gen,
-            Runnable::run);
+    /** Квадраты дальности прорисовки вокруг игроков мира, кольцами от игрока; приоритет — по их текущим колонкам */
+    private static void prefetchAroundPlayers(World world, Graph g) {
+        MinecraftServer server = MinecraftServer.getServer();
+        int view = server == null || server.getConfigurationManager() == null ? 8
+            : server.getConfigurationManager()
+                .getViewDistance();
+        int[] focus = new int[world.playerEntities.size() * 2];
+        for (int i = 0; i < world.playerEntities.size(); i++) {
+            EntityPlayer p = (EntityPlayer) world.playerEntities.get(i);
+            focus[2 * i] = MathHelper.floor_double(p.posX) >> 4;
+            focus[2 * i + 1] = MathHelper.floor_double(p.posZ) >> 4;
+        }
+        TerrainPool.setFocus(focus);
+        for (int r = 0; r <= view; r++) {
+            for (int i = 0; i + 1 < focus.length; i += 2) {
+                for (int x = -r; x <= r; x++) {
+                    for (int z = -r; z <= r; z++) {
+                        if (Math.max(Math.abs(x), Math.abs(z)) == r) {
+                            g.prefetch(focus[i] + x, focus[i + 1] + z);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Колонка отдельным графом: тот же результат, что у общего графа */
+    private static Ready isolated(World world, IParallelDecorator gen, int cx, int cz, Executor ex) {
+        Graph g = new Graph(world.getSeed(), ExtendedHeight.getRange(world), !world.provider.hasNoSky, gen, ex);
         return g.l(cx, cz)
             .join();
     }
@@ -209,13 +271,15 @@ public final class DecoratePipeline {
         for (Graph g : GRAPHS.values()) {
             synchronized (g) {
                 t += g.t.size();
-                l += g.l.size();
+                l += g.l.size() + g.carried.size();
             }
         }
         return String.format(
             Locale.ROOT,
             "terrain=%d (%.2f ms) windows=%d (%.2f ms) light=%d (%.2f ms) ready=%d waited=%d wait_ms=%.1f "
-                + "repeated=%d resets=%d failed=%d held_terrain=%d held_ready=%d verified=%d verify_mismatches=%d",
+                + "repeated=%d resets=%d failed=%d trims=%d released=%d isolated=%d skipped=%d held_terrain=%d "
+                + "held_ready=%d "
+                + "verified=%d verify_mismatches=%d",
             terrainJobs.get(),
             perJob(terrainNanos, terrainJobs),
             windowJobs.get(),
@@ -228,6 +292,10 @@ public final class DecoratePipeline {
             repeated.get(),
             resets.get(),
             failed.get(),
+            trims.get(),
+            released.get(),
+            isolatedGraphs.get(),
+            skipped.get(),
             t,
             l,
             verified.get(),
@@ -255,6 +323,16 @@ public final class DecoratePipeline {
     /** Класс окна по чётности: окна одного класса не пересекаются */
     static int windowClass(int wx, int wz) {
         return (wx & 1) | (wz & 1) << 1;
+    }
+
+    /** Граф не может посчитать колонку: нужен отпущенный рельеф */
+    static final class NeedsIsolated extends RuntimeException {
+
+        static final NeedsIsolated INSTANCE = new NeedsIsolated();
+
+        private NeedsIsolated() {
+            super(null, null, false, false);
+        }
     }
 
     /** Готовая колонка: секции со светом, карта высот, биомы, тайлы и сущности */
@@ -309,11 +387,18 @@ public final class DecoratePipeline {
         final boolean sky;
         final IParallelDecorator gen;
         final Executor ex;
-        final Map<Long, CompletableFuture<Col>> t = new HashMap<>();
+        /** Порядок доступа: при чистке первыми отпускаются давно не нужные (позади фронта) */
+        final Map<Long, CompletableFuture<Col>> t = new LinkedHashMap<>(16, 0.75f, true);
         final Map<Long, CompletableFuture<Void>> d = new HashMap<>();
-        final Map<Long, CompletableFuture<Ready>> l = new HashMap<>();
+        final Map<Long, CompletableFuture<Ready>> l = new LinkedHashMap<>(16, 0.75f, true);
         /** Отданные колонки и колонки, чей рельеф уже отпущен (все 9 вокруг отданы) */
         final Set<Long> consumed = new HashSet<>(), pruned = new HashSet<>();
+        /** Последняя чистка, нс */
+        long lastTrim;
+        /** Колонки из прошлого графа: его задачи их досчитают; при следующем сбросе не переносятся */
+        final Map<Long, CompletableFuture<Ready>> carried = new HashMap<>();
+        /** Прошлый граф: работает на carried, отменяется при следующем сбросе */
+        private Graph previous;
         volatile boolean cancelled;
 
         Graph(long seed, HeightRange range, boolean sky, IParallelDecorator gen, Executor ex) {
@@ -324,12 +409,49 @@ public final class DecoratePipeline {
             this.ex = ex;
         }
 
+        /** Исполнитель задачи колонки: в пуле — с приоритетом по расстоянию до игроков */
+        private Executor at(int cx, int cz) {
+            return ex instanceof ThreadPoolExecutor ? TerrainPool.near((ThreadPoolExecutor) ex, cx, cz) : ex;
+        }
+
+        /** Колонка уже в графе: поставлена, перенесена или отдана */
+        synchronized boolean isKnown(int cx, int cz) {
+            long k = key(cx, cz);
+            return l.containsKey(k) || carried.containsKey(k) || consumed.contains(k);
+        }
+
+        synchronized boolean isReady(int cx, int cz) {
+            long k = key(cx, cz);
+            CompletableFuture<Ready> f = l.get(k);
+            if (f == null) {
+                f = carried.get(k);
+            }
+            return f != null && f.isDone();
+        }
+
         synchronized int size() {
-            return t.size() + l.size();
+            return t.size() + l.size() + carried.size();
         }
 
         void cancel() {
             cancelled = true;
+            if (previous != null) {
+                previous.cancel();
+            }
+        }
+
+        /** Сброс: колонки света прошлого графа переходят сюда, позапрошлый граф больше не нужен */
+        void inherit(Graph old) {
+            synchronized (old) {
+                if (old.previous != null) {
+                    old.previous.cancel();
+                    old.previous = null;
+                }
+                synchronized (this) {
+                    carried.putAll(old.l);
+                    previous = old;
+                }
+            }
         }
 
         synchronized CompletableFuture<Col> t(int cx, int cz) {
@@ -337,9 +459,10 @@ public final class DecoratePipeline {
             CompletableFuture<Col> f = t.get(k);
             if (f == null) {
                 if (pruned.contains(k)) {
-                    throw new IllegalStateException("Pipeline: terrain " + cx + ", " + cz + " needed after release");
+                    // Рельеф отпущен вместе с работой окон над ним: колонку света считает отдельный граф
+                    throw NeedsIsolated.INSTANCE;
                 }
-                f = CompletableFuture.supplyAsync(() -> terrain(cx, cz), ex);
+                f = CompletableFuture.supplyAsync(() -> terrain(cx, cz), at(cx, cz));
                 t.put(k, f);
             }
             return f;
@@ -362,7 +485,7 @@ public final class DecoratePipeline {
                 }
             }
             f = CompletableFuture.allOf(deps.toArray(new CompletableFuture<?>[0]))
-                .thenRunAsync(() -> decorate(wx, wz, c00.join(), c10.join(), c01.join(), c11.join()), ex);
+                .thenRunAsync(() -> decorate(wx, wz, c00.join(), c10.join(), c01.join(), c11.join()), at(wx, wz));
             d.put(k, f);
             return f;
         }
@@ -373,6 +496,31 @@ public final class DecoratePipeline {
             if (f != null) {
                 return f;
             }
+            try {
+                f = build(cx, cz);
+            } catch (NeedsIsolated e) {
+                // Окрестность задевает отпущенный рельеф: тот же результат отдельным графом в пуле
+                isolatedGraphs.incrementAndGet();
+                f = new Graph(seed, range, sky, gen, ex).l(cx, cz);
+            }
+            l.put(k, f);
+            return f;
+        }
+
+        /** Заранее: колонку, задевающую отпущенный рельеф, не ставим (отдельный граф — 25 колонок памяти) */
+        synchronized void prefetch(int cx, int cz) {
+            long k = key(cx, cz);
+            if (l.containsKey(k) || carried.containsKey(k) || consumed.contains(k)) {
+                return;
+            }
+            try {
+                l.put(k, build(cx, cz));
+            } catch (NeedsIsolated e) {
+                skipped.incrementAndGet();
+            }
+        }
+
+        private CompletableFuture<Ready> build(int cx, int cz) {
             // Колонки 3x3 итоговые, когда готовы все окна, задевающие их: окна cx-2..cx+1 × cz-2..cz+1
             List<CompletableFuture<?>> deps = new ArrayList<>(16);
             for (int wz = cz - 2; wz <= cz + 1; wz++) {
@@ -387,10 +535,69 @@ public final class DecoratePipeline {
                     nine[(dz + 1) * 3 + dx + 1] = t(cx + dx, cz + dz);
                 }
             }
-            f = CompletableFuture.allOf(deps.toArray(new CompletableFuture<?>[0]))
-                .thenApplyAsync(v -> light(nine), ex);
-            l.put(k, f);
-            return f;
+            return CompletableFuture.allOf(deps.toArray(new CompletableFuture<?>[0]))
+                .thenApplyAsync(v -> light(nine), at(cx, cz));
+        }
+
+        /** Отпускает рельеф и готовый свет дальше keep от всех игроков, которых не ждёт ни одна задача */
+        synchronized void trim(int keep) {
+            carried.entrySet()
+                .removeIf(
+                    e -> e.getValue()
+                        .isDone()
+                        && TerrainPool.focusDistance((int) (e.getKey() >> 32), (int) (long) e.getKey()) > keep);
+            List<Long> far = new ArrayList<>();
+            for (Map.Entry<Long, CompletableFuture<Col>> e : t.entrySet()) {
+                long k = e.getKey();
+                int x = (int) (k >> 32), z = (int) k;
+                if (TerrainPool.focusDistance(x, z) > keep && e.getValue()
+                    .isDone() && !busy(x, z)) {
+                    far.add(k);
+                }
+            }
+            for (Long k : far) {
+                t.remove(k);
+                pruned.add(k);
+                released.incrementAndGet();
+            }
+            // Готовый свет, которого никто не забрал: пересчитается из тех же секций или отдельным графом
+            far.clear();
+            for (Map.Entry<Long, CompletableFuture<Ready>> e : l.entrySet()) {
+                long k = e.getKey();
+                if (TerrainPool.focusDistance((int) (k >> 32), (int) k) > keep && e.getValue()
+                    .isDone()) {
+                    far.add(k);
+                }
+            }
+            for (Long k : far) {
+                l.remove(k);
+                released.incrementAndGet();
+            }
+            if (previous != null && carried.isEmpty()) {
+                previous.cancel();
+                previous = null;
+            }
+        }
+
+        /** Рельеф колонки ещё нужен: окно над ней или свет вокруг не досчитаны */
+        private boolean busy(int x, int z) {
+            for (int wz = z - 1; wz <= z; wz++) {
+                for (int wx = x - 1; wx <= x; wx++) {
+                    CompletableFuture<Void> w = d.get(key(wx, wz));
+                    if (w != null && !w.isDone()) {
+                        return true;
+                    }
+                }
+            }
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    CompletableFuture<Ready> r = l.get(key(x + dx, z + dz));
+                    if (r != null && !r.isDone()) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         /** Главный поток забирает колонку; null — она уже была отдана (повторный запрос) */
@@ -399,7 +606,8 @@ public final class DecoratePipeline {
             if (consumed.contains(k)) {
                 return null;
             }
-            CompletableFuture<Ready> f = l(cx, cz);
+            CompletableFuture<Ready> c = carried.remove(k);
+            CompletableFuture<Ready> f = c != null ? c : l(cx, cz);
             l.remove(k);
             consumed.add(k);
             // Рельеф колонки, вокруг которой все 9 отданы, больше никому не нужен

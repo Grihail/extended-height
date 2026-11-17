@@ -24,6 +24,7 @@ import io.github.extendedheight.selftest.FlightBench;
 import io.github.extendedheight.selftest.SelfTest;
 import io.github.extendedheight.selftest.VanillaS21Injector;
 import io.github.extendedheight.selftest.WorldTypeExtendedTest;
+import io.github.extendedheight.selftest.bench2048.RootsWorldType;
 
 @Mod(
     modid = ExtendedHeightMod.MODID,
@@ -51,6 +52,10 @@ public class ExtendedHeightMod {
                 if ("flight".equals(SelfTest.phase())) {
                     FlightBench.registerWorldType();
                 }
+            }
+            // Мир-бенчмарк в меню по конфигу; после стенда flight — его диапазон
+            if (EhConfig.benchmarkWorldType) {
+                RootsWorldType.register(-1024, 1023);
             }
             if (event.getSide()
                 .isClient()) {

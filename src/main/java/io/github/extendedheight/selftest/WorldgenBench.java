@@ -29,6 +29,7 @@ import io.github.extendedheight.core.GenProfiler;
 import io.github.extendedheight.core.GenProfiler.Stage;
 import io.github.extendedheight.core.MixinPlugin;
 import io.github.extendedheight.core.gen.DecoratePipeline;
+import io.github.extendedheight.core.gen.GenBudget;
 import io.github.extendedheight.core.gen.TerrainPool;
 import io.netty.buffer.Unpooled;
 
@@ -61,6 +62,13 @@ final class WorldgenBench {
         EhConfig.terrainCacheColumns = Math.max(EhConfig.terrainCacheColumns, (size + 1) * (size + 1) + 64);
         // G6: квадрат раунда с запасом по 5 колонок на окна украшения и свет
         EhConfig.pipelineColumns = Math.max(EhConfig.pipelineColumns, 2 * (size + 12) * (size + 12) + 64);
+        // Проверка чистки конвейера: малый предел из свойств
+        String pc = SelfTest.property("pipelineColumns", "");
+        if (!pc.isEmpty()) {
+            EhConfig.pipelineColumns = Integer.parseInt(pc);
+        }
+        // Стенд задаёт предел сам, без урезания по куче
+        GenBudget.uncapped = true;
         this.spiral = "spiral".equals(SelfTest.property("order", "raster"));
     }
 
