@@ -75,6 +75,52 @@ public final class RangeResolver {
         return requested;
     }
 
+    /** Кубический режим: запись level.dat или запрос для нового измерения; null — мир не кубический */
+    public static CubicTable.Entry resolveCubic(World world) {
+        if (world.isRemote) {
+            return null;
+        }
+        int dim = world.provider.dimensionId;
+        WorldInfo root = authoritativeInfo(world, dim);
+        CubicTable table = ((ICubicTableHolder) root).eh$getCubicTable();
+        CubicTable.Entry stored = table.get(dim);
+        if (stored != null) {
+            return stored;
+        }
+        if (!CubicRegistry.isRequested(dim)) {
+            return null;
+        }
+        File regionDir = regionDirectory(world);
+        if (regionDir == null) {
+            ExtendedHeightMod.LOG.warn(
+                "Dimension {}: cubic mode requested, but the save handler is unknown; the dimension stays as it is",
+                dim);
+            return null;
+        }
+        File cubicDir = new File(regionDir.getParentFile(), "eh-cubic");
+        if (hasSavedChunks(regionDir) || cubicDir.exists()) {
+            ExtendedHeightMod.LOG.warn(
+                "Dimension {}: cubic mode requested, but the dimension already has saved data ({} or {}) and was "
+                    + "created in another mode. It stays as it is.",
+                dim,
+                regionDir,
+                cubicDir);
+            return null;
+        }
+        CubicTable.Entry entry = new CubicTable.Entry(dim, CubicTable.FORMAT, CubicTable.DEFAULT_Y_LIMIT_LOG2);
+        table.put(entry);
+        world.getSaveHandler()
+            .saveWorldInfo(root);
+        ExtendedHeightMod.LOG.info("Dimension {}: new dimension, cubic mode stored in level.dat ({})", dim, entry);
+        return entry;
+    }
+
+    /** Папка измерения (там region/ и eh-cubic/); null — обработчик сохранения неизвестен */
+    public static File dimensionDirectory(World world) {
+        File region = regionDirectory(world);
+        return region == null ? null : region.getParentFile();
+    }
+
     static HeightRange requested(World world, WorldInfo root) {
         if (world.provider instanceof IExtendedHeightProvider) {
             HeightRange range = ((IExtendedHeightProvider) world.provider).getExtendedHeightRange();

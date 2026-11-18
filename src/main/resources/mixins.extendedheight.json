@@ -11,6 +11,11 @@
   },
   "mixins": [
     "early.ChunkCacheAccessor",
+    "early.cubic.MixinChunkCubic",
+    "early.cubic.MixinChunkProviderServerCubic",
+    "early.cubic.MixinWorldCubic",
+    "early.cubic.MixinWorldServerCubic",
+    "early.cubic.WorldServerTicksAccessor",
     "early.biome.MixinBedBiomeAt",
     "early.biome.MixinChunkProvidersBiomeAt",
     "early.biome.MixinMoveIndoorsBiomeAt",

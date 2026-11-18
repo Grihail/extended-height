@@ -12,12 +12,15 @@ import org.spongepowered.asm.mixin.injection.ModifyConstant;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.core.CubicTable;
+import io.github.extendedheight.core.ICubicWorld;
 import io.github.extendedheight.core.IExtendedHeightWorld;
 import io.github.extendedheight.core.RangeResolver;
+import io.github.extendedheight.core.cubic.CubicHooks;
 
 /** API мира: жёсткие границы y 0/256/255 заменены диапазоном мира */
 @Mixin(World.class)
-public abstract class MixinWorld implements IExtendedHeightWorld {
+public abstract class MixinWorld implements IExtendedHeightWorld, ICubicWorld {
 
     @Unique
     private HeightRange eh$range = HeightRange.VANILLA;
@@ -27,6 +30,14 @@ public abstract class MixinWorld implements IExtendedHeightWorld {
     private int eh$maxY = 255;
     @Unique
     private int eh$maxYExcl = 256;
+    /** CubicWorld кубического мира, иначе null */
+    @Unique
+    private Object eh$cubic;
+
+    @Override
+    public Object eh$cubic() {
+        return eh$cubic;
+    }
 
     @Override
     public HeightRange eh$getRange() {
@@ -51,7 +62,17 @@ public abstract class MixinWorld implements IExtendedHeightWorld {
         require = 1,
         allow = 1)
     private void eh$resolveRange(CallbackInfo ci) {
-        eh$setRange(RangeResolver.resolve((World) (Object) this));
+        World self = (World) (Object) this;
+        CubicTable.Entry cubic = RangeResolver.resolveCubic(self);
+        if (cubic != null) {
+            // Кубический мир: диапазон ванильный (окно 0…255), пределы y — предел кубического мира
+            eh$minY = CubicTable.minY(cubic.yLimitLog2);
+            eh$maxYExcl = CubicTable.maxYExcl(cubic.yLimitLog2);
+            eh$maxY = eh$maxYExcl - 1;
+            eh$cubic = CubicHooks.createWorld(self, cubic.yLimitLog2);
+            return;
+        }
+        eh$setRange(RangeResolver.resolve(self));
     }
 
     // ---- проверки y >= 0 / y < 0 (первое сравнение с нулём) ----
@@ -170,12 +191,12 @@ public abstract class MixinWorld implements IExtendedHeightWorld {
         require = 1,
         allow = 1)
     private int eh$topSolidLoop(int zero) {
-        return eh$minY;
+        return eh$cubic != null ? 0 : eh$minY;
     }
 
     @ModifyConstant(method = "getTopSolidOrLiquidBlock", constant = @Constant(intValue = -1), require = 1, allow = 1)
     private int eh$topSolidNone(int value) {
-        return eh$minY - 1;
+        return eh$cubic != null ? -1 : eh$minY - 1;
     }
 
     /** Значение для незагруженных чанков («блоков нет») */
@@ -185,6 +206,6 @@ public abstract class MixinWorld implements IExtendedHeightWorld {
         require = 2,
         allow = 2)
     private int eh$heightNoChunk(int zero) {
-        return eh$minY;
+        return eh$cubic != null ? 0 : eh$minY;
     }
 }

@@ -16,6 +16,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.core.ICubicChunk;
 import io.github.extendedheight.core.IExtendedHeightChunk;
 import io.github.extendedheight.core.gen.BatchedLight;
 
@@ -75,6 +76,12 @@ public abstract class MixinChunkLight {
         return range.isVanilla() ? null : range;
     }
 
+    /** Кубический мир: ванильный свет колонки не зовётся (свет кубов — C4) */
+    @Unique
+    private boolean eh$isCubicColumn() {
+        return ((ICubicChunk) this).eh$cubic() != null;
+    }
+
     @Unique
     private ExtendedBlockStorage eh$section(HeightRange range, int y) {
         int index = range.sectionIndex(y);
@@ -85,6 +92,10 @@ public abstract class MixinChunkLight {
 
     @Inject(method = "generateSkylightMap", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void eh$generateSkylightMap(CallbackInfo ci) {
+        if (eh$isCubicColumn()) {
+            ci.cancel();
+            return;
+        }
         HeightRange range = eh$extendedRange();
         if (range == null) {
             return;
@@ -136,6 +147,10 @@ public abstract class MixinChunkLight {
 
     @Inject(method = "relightBlock", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void eh$relightBlock(int x, int y, int z, CallbackInfo ci) {
+        if (eh$isCubicColumn()) {
+            ci.cancel();
+            return;
+        }
         HeightRange range = eh$extendedRange();
         if (range == null) {
             return;
@@ -215,6 +230,10 @@ public abstract class MixinChunkLight {
 
     @Inject(method = "func_150811_f", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void eh$populateColumnLight(int x, int z, CallbackInfoReturnable<Boolean> cir) {
+        if (eh$isCubicColumn()) {
+            cir.setReturnValue(true);
+            return;
+        }
         HeightRange range = eh$extendedRange();
         if (range == null) {
             return;
@@ -254,6 +273,10 @@ public abstract class MixinChunkLight {
 
     @Inject(method = "func_150809_p", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void eh$populateLight(CallbackInfo ci) {
+        if (eh$isCubicColumn()) {
+            ci.cancel();
+            return;
+        }
         if (eh$extendedRange() == null) {
             return;
         }
@@ -311,6 +334,10 @@ public abstract class MixinChunkLight {
 
     @Inject(method = "enqueueRelightChecks", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void eh$enqueueRelightChecks(CallbackInfo ci) {
+        if (eh$isCubicColumn()) {
+            ci.cancel();
+            return;
+        }
         HeightRange range = eh$extendedRange();
         if (range == null) {
             return;

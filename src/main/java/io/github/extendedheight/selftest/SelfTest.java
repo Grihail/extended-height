@@ -119,6 +119,10 @@ public final class SelfTest {
             WorldgenBench.preInit("worldgen-baseline".equals(phase));
             return;
         }
+        if ("cubic".equals(phase)) {
+            CubicWorldTests.preInit();
+            return;
+        }
         if (!"write".equals(phase) && !"verify".equals(phase)) {
             return;
         }
@@ -225,6 +229,17 @@ public final class SelfTest {
                 snapshotAndCompare(true);
                 // После снимка: бенчмарк правит измерение 0
                 benchOverworld();
+                checkNoCubicClassesLoaded();
+                if ("vanilla-mod".equals(phase)) {
+                    // После проверки загрузки: круг NBT куба и колонки в памяти
+                    new CubicStorageTests(this).nbtRoundTrip();
+                }
+                break;
+            case "cubic-io":
+                new CubicStorageTests(this).runAll(server.getFile("cubic-io"));
+                break;
+            case "cubic":
+                new CubicWorldTests(this, server).run();
                 break;
             case "write":
                 editOverworld();
@@ -645,6 +660,30 @@ public final class SelfTest {
             out.write(buf, 0, n);
         }
         return out.toByteArray();
+    }
+
+    /** Кубический код не должен грузиться в ванильных фазах: смотрим кэш LaunchClassLoader */
+    @SuppressWarnings("unchecked")
+    private void checkNoCubicClassesLoaded() throws ReflectiveOperationException {
+        java.lang.reflect.Field field = net.minecraft.launchwrapper.LaunchClassLoader.class
+            .getDeclaredField("cachedClasses");
+        field.setAccessible(true);
+        java.util.Map<String, Class<?>> cached = (java.util.Map<String, Class<?>>) field
+            .get(net.minecraft.launchwrapper.Launch.classLoader);
+        List<String> cubic = new ArrayList<>();
+        int ours = 0;
+        for (String name : new ArrayList<>(cached.keySet())) {
+            if (name.startsWith("io.github.extendedheight.")) {
+                ours++;
+            }
+            if (name.startsWith("io.github.extendedheight.core.cubic.")) {
+                cubic.add(name);
+            }
+        }
+        check(
+            "no core/cubic classes loaded (" + ours + " mod classes loaded)",
+            cubic.isEmpty() && ("baseline".equals(phase) || ours > 0),
+            cubic);
     }
 
     // ---- бенчмарк ----

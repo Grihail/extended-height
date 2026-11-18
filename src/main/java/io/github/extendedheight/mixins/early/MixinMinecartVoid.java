@@ -16,6 +16,11 @@ public abstract class MixinMinecartVoid {
     @ModifyConstant(method = "onUpdate", constant = @Constant(doubleValue = -64.0D), require = 1, allow = 1)
     private double eh$voidY(double value) {
         Entity self = (Entity) (Object) this;
-        return self.worldObj == null ? value : ExtendedHeight.getMinY(self.worldObj) - 64.0D;
+        if (self.worldObj == null) {
+            return value;
+        }
+        Object cubic = ((io.github.extendedheight.core.ICubicWorld) self.worldObj).eh$cubic();
+        return cubic != null ? io.github.extendedheight.core.cubic.CubicHooks.voidY(cubic)
+            : ExtendedHeight.getMinY(self.worldObj) - 64.0D;
     }
 }

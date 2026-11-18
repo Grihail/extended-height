@@ -41,18 +41,7 @@ public final class ExtendedChunkNbt {
                     range);
                 continue;
             }
-            ExtendedBlockStorage ebs = new ExtendedBlockStorage(sectionY << 4, hasSky);
-            ebs.setBlockLSBArray(section.getByteArray("Blocks"));
-            if (section.hasKey("Add", 7)) {
-                ebs.setBlockMSBArray(new NibbleArray(section.getByteArray("Add"), 4));
-            }
-            ebs.setBlockMetadataArray(new NibbleArray(section.getByteArray("Data"), 4));
-            ebs.setBlocklightArray(new NibbleArray(section.getByteArray("BlockLight"), 4));
-            if (hasSky) {
-                ebs.setSkylightArray(new NibbleArray(section.getByteArray("SkyLight"), 4));
-            }
-            ebs.removeInvalidBlocks();
-            storage[index] = ebs;
+            storage[index] = readSection(section, sectionY << 4, hasSky);
         }
 
         chunk.setStorageArrays(storage);
@@ -60,5 +49,21 @@ public final class ExtendedChunkNbt {
             chunk.setBiomeArray(level.getByteArray("Biomes"));
         }
         return chunk;
+    }
+
+    /** Массивы одной секции из NBT (Blocks, Add, Data, BlockLight, SkyLight); общее с кубами */
+    public static ExtendedBlockStorage readSection(NBTTagCompound section, int yBase, boolean hasSky) {
+        ExtendedBlockStorage ebs = new ExtendedBlockStorage(yBase, hasSky);
+        ebs.setBlockLSBArray(section.getByteArray("Blocks"));
+        if (section.hasKey("Add", 7)) {
+            ebs.setBlockMSBArray(new NibbleArray(section.getByteArray("Add"), 4));
+        }
+        ebs.setBlockMetadataArray(new NibbleArray(section.getByteArray("Data"), 4));
+        ebs.setBlocklightArray(new NibbleArray(section.getByteArray("BlockLight"), 4));
+        if (hasSky) {
+            ebs.setSkylightArray(new NibbleArray(section.getByteArray("SkyLight"), 4));
+        }
+        ebs.removeInvalidBlocks();
+        return ebs;
     }
 }

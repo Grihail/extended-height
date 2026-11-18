@@ -344,6 +344,27 @@ public List getPossibleCreatures(EnumCreatureType type, int x, int y, int z) {
 Reverworld уже устроен почти так (генерация по секциям через свой `SectionWriter`, украшение через окно
 `GenBlocks`).
 
+### Кубический мир: `ICubicGenerator` (экспериментальное, этап C2)
+
+Мир без пределов по Y из кубов 16³. API изменится в C3 (украшение окнами,
+подсказки поверхности), сейчас библиотека зовёт только рельеф — синхронно, в главном потоке, когда куб нужен.
+
+- Измерение просит режим в pre-init: `CubicWorlds.registerCubic(dim)`. Режим включается только для нового измерения
+  (нет `region/*.mca` и `eh-cubic/`) и пишется в `level.dat`; старые миры не превращаются.
+- `IChunkProvider` измерения реализует `ICubicGenerator`:
+  - `generateColumn(CubicColumnContext)` — биомы колонки (`setBiome(x, z, biome)`);
+  - `hint(seed, cx, cy, cz)` — дешёвая подсказка: `AIR` — куб точно пуст, генератор не зовётся;
+  - `generateCube(CubeContext)` — один куб: `cx()`, `cy()` (без пределов), `cz()`, `writer()` — тот же
+    `SectionWriter`, что у G4. Чистая функция от сида и координат, как `generateSection`;
+  - `onCubeAssembled(world, cx, cy, cz)` — главный поток, куб собран, ещё не в мире.
+  `provideChunk` генератора библиотека не зовёт: колонки она создаёт сама.
+- Чужие моды видят мир как ванильный 0…255 (`getRange` — `VANILLA`, `heightMap` зажат в 0…256). Весь Y — через
+  `CubicWorlds`: `isCubic`, `peekBlock`/`peekMeta`/`isCubeLoaded` (без подгрузки), `loadCube` (явная подгрузка с
+  диска); события `CubeEvent.Load/Unload`.
+- `World.getBlock` в незагруженном кубе подгружает его с диска синхронно; в несгенерированном — воздух.
+  `setBlock` в несгенерированный куб отбрасывается (счётчик в журнале). Свой код пусть читает через `peekBlock`.
+- Пример — `selftest/bench2048/RootsCubicGenerator` (рельеф «корней» по кубам, выше y = 1024 — `AIR`).
+
 ## 11. Проверка
 
 ### Корректность

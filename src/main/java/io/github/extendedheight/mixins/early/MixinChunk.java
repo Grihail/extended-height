@@ -9,6 +9,7 @@ import net.minecraft.init.Blocks;
 import net.minecraft.world.EnumSkyBlock;
 import net.minecraft.world.World;
 import net.minecraft.world.chunk.Chunk;
+import net.minecraft.world.chunk.EmptyChunk;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
 import org.spongepowered.asm.mixin.Mixin;
@@ -25,11 +26,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.core.ICubicChunk;
+import io.github.extendedheight.core.ICubicWorld;
 import io.github.extendedheight.core.IExtendedHeightChunk;
+import io.github.extendedheight.core.cubic.CubicHooks;
 
 /** Хранилище чанка: слот на секцию диапазона, индекс y >> 4 сдвинут на нижнюю секцию; у ванили сдвиг 0 */
 @Mixin(Chunk.class)
-public abstract class MixinChunk implements IExtendedHeightChunk {
+public abstract class MixinChunk implements IExtendedHeightChunk, ICubicChunk {
 
     private static final String STORAGE = "Lnet/minecraft/world/chunk/Chunk;storageArrays:[Lnet/minecraft/world/chunk/storage/ExtendedBlockStorage;";
 
@@ -53,14 +57,31 @@ public abstract class MixinChunk implements IExtendedHeightChunk {
     @Shadow
     private int queuedLightChecks;
 
+    /** CubicColumn колонки кубического мира, иначе null */
+    @Unique
+    private Object eh$cubic;
+
     @Override
     public HeightRange eh$getRange() {
         return eh$range;
     }
 
+    @Override
+    public Object eh$cubic() {
+        return eh$cubic;
+    }
+
     @Inject(method = "<init>(Lnet/minecraft/world/World;II)V", at = @At("RETURN"), require = 1, allow = 1)
     private void eh$sizeStorage(World world, int x, int z, CallbackInfo ci) {
         if (world == null) {
+            return;
+        }
+        // Кубический мир: колонка-оболочка с окном 0…255 (EmptyChunk — заглушка провайдера, не колонка)
+        Object cubicWorld = ((ICubicWorld) world).eh$cubic();
+        if (cubicWorld != null) {
+            if (!((Object) this instanceof EmptyChunk)) {
+                eh$cubic = CubicHooks.attachColumn(cubicWorld, (Chunk) (Object) this);
+            }
             return;
         }
         HeightRange range = ExtendedHeight.getRange(world);
@@ -84,16 +105,46 @@ public abstract class MixinChunk implements IExtendedHeightChunk {
 
     // ---- storageArrays[y >> 4] -> [(y >> 4) - minSection]; require — точное число обращений ----
 
-    /** Чтения storageArrays: всего 17 по перечисленным методам */
+    /** Чтения блока storageArrays: в кубическом мире незагруженный куб подгружается с диска (LOAD) */
+    @Redirect(
+        method = { "getBlock", "getBlockMetadata" },
+        at = @At(value = "FIELD", target = STORAGE, args = { "array=get", "fuzz=64" }),
+        require = 2,
+        allow = 2)
+    private ExtendedBlockStorage eh$getSectionRead(ExtendedBlockStorage[] array, int sectionY) {
+        if (eh$cubic != null) {
+            return CubicHooks.sectionRead(eh$cubic, sectionY);
+        }
+        int index = sectionY - eh$minSection;
+        return index >= 0 && index < array.length ? array[index] : null;
+    }
+
+    /** Записи блока и meta: в кубическом мире куб помечается изменённым; несгенерированный — отброс */
+    @Redirect(
+        method = { "func_150807_a", "setBlockMetadata" },
+        at = @At(value = "FIELD", target = STORAGE, args = { "array=get", "fuzz=64" }),
+        require = 2,
+        allow = 2)
+    private ExtendedBlockStorage eh$getSectionWrite(ExtendedBlockStorage[] array, int sectionY) {
+        if (eh$cubic != null) {
+            return CubicHooks.sectionWrite(eh$cubic, sectionY);
+        }
+        int index = sectionY - eh$minSection;
+        return index >= 0 && index < array.length ? array[index] : null;
+    }
+
+    /** Остальные чтения storageArrays (свет, конструкторы): 13; в кубическом мире без подгрузки (PEEK) */
     @Redirect(
         method = { "<init>(Lnet/minecraft/world/World;[Lnet/minecraft/block/Block;II)V",
-            "<init>(Lnet/minecraft/world/World;[Lnet/minecraft/block/Block;[BII)V", "getBlock", "getBlockMetadata",
-            "func_150807_a", "setBlockMetadata", "getSavedLightValue", "setLightValue", "getBlockLightValue",
-            "generateSkylightMap", "relightBlock", "getAreLevelsEmpty" },
+            "<init>(Lnet/minecraft/world/World;[Lnet/minecraft/block/Block;[BII)V", "getSavedLightValue",
+            "setLightValue", "getBlockLightValue", "generateSkylightMap", "relightBlock", "getAreLevelsEmpty" },
         at = @At(value = "FIELD", target = STORAGE, args = { "array=get", "fuzz=64" }),
-        require = 17,
-        allow = 17)
+        require = 13,
+        allow = 13)
     private ExtendedBlockStorage eh$getSection(ExtendedBlockStorage[] array, int sectionY) {
+        if (eh$cubic != null) {
+            return CubicHooks.sectionPeek(eh$cubic, sectionY);
+        }
         int index = sectionY - eh$minSection;
         return index >= 0 && index < array.length ? array[index] : null;
     }
@@ -121,6 +172,13 @@ public abstract class MixinChunk implements IExtendedHeightChunk {
     @Inject(method = "func_150807_a", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void eh$prepareSection(int x, int y, int z, Block block, int meta, CallbackInfoReturnable<Boolean> cir) {
         eh$newSectionAboveHeightMap = false;
+        if (eh$cubic != null) {
+            // Куб с диска, хранилище для не-воздуха заранее; несгенерированный куб — отброс
+            if (!CubicHooks.prepareSetBlock(eh$cubic, y, block)) {
+                cir.setReturnValue(false);
+            }
+            return;
+        }
         if (eh$minSection == 0 && storageArrays.length == 16) {
             return;
         }
@@ -146,6 +204,13 @@ public abstract class MixinChunk implements IExtendedHeightChunk {
 
     @Inject(method = "setLightValue", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void eh$prepareLightSection(EnumSkyBlock type, int x, int y, int z, int value, CallbackInfo ci) {
+        if (eh$cubic != null) {
+            // Свет только в загруженный куб с хранилищем: пустые кубы не создаются (C4)
+            if (!CubicHooks.prepareLight(eh$cubic, y)) {
+                ci.cancel();
+            }
+            return;
+        }
         if (eh$minSection == 0 && storageArrays.length == 16) {
             return;
         }
@@ -168,6 +233,9 @@ public abstract class MixinChunk implements IExtendedHeightChunk {
         require = 2,
         allow = 2)
     private int eh$sectionLimit(ExtendedBlockStorage[] array) {
+        if (eh$cubic != null) {
+            return Integer.MAX_VALUE;
+        }
         return array.length + eh$minSection;
     }
 

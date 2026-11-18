@@ -1,0 +1,50 @@
+package io.github.extendedheight.api.gen;
+
+import net.minecraft.block.Block;
+import net.minecraft.init.Blocks;
+import net.minecraft.world.World;
+
+import io.github.extendedheight.core.CubicRegistry;
+import io.github.extendedheight.core.ICubicWorld;
+
+/** Кубические миры: весь Y для своего кода, чужие видят 0…255; <b>экспериментальное API</b> (C2) */
+public final class CubicWorlds {
+
+    private CubicWorlds() {}
+
+    /** Запросить кубический режим для измерения; звать до создания измерения (pre-init/init) */
+    public static void registerCubic(int dimensionId) {
+        CubicRegistry.register(dimensionId);
+    }
+
+    /** Мир кубический (только сервер на этапе C2) */
+    public static boolean isCubic(World world) {
+        return world instanceof ICubicWorld && ((ICubicWorld) world).eh$cubic() != null;
+    }
+
+    /** Куб загружен; без подгрузки и генерации */
+    public static boolean isCubeLoaded(World world, int cx, int cy, int cz) {
+        return isCubic(world) && io.github.extendedheight.core.cubic.CubicAccess.isCubeLoaded(world, cx, cy, cz);
+    }
+
+    /** Блок без подгрузки: незагруженное — воздух */
+    public static Block peekBlock(World world, int x, int y, int z) {
+        if (!isCubic(world)) {
+            return world.blockExists(x, y, z) ? world.getBlock(x, y, z) : Blocks.air;
+        }
+        return io.github.extendedheight.core.cubic.CubicAccess.peekBlock(world, x, y, z);
+    }
+
+    /** Meta без подгрузки: незагруженное — 0 */
+    public static int peekMeta(World world, int x, int y, int z) {
+        if (!isCubic(world)) {
+            return world.blockExists(x, y, z) ? world.getBlockMetadata(x, y, z) : 0;
+        }
+        return io.github.extendedheight.core.cubic.CubicAccess.peekMeta(world, x, y, z);
+    }
+
+    /** Явная синхронная подгрузка куба с диска, главный поток; false — куб не сгенерирован */
+    public static boolean loadCube(World world, int cx, int cy, int cz) {
+        return isCubic(world) && io.github.extendedheight.core.cubic.CubicAccess.loadCube(world, cx, cy, cz);
+    }
+}

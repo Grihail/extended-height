@@ -17,7 +17,9 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.core.ICubicChunk;
 import io.github.extendedheight.core.IExtendedHeightChunk;
+import io.github.extendedheight.core.cubic.CubicHooks;
 
 /** 1.8: списки сущностей по реальным секциям расширенного чанка, индекс chunkCoordY - minSection */
 @Mixin(Chunk.class)
@@ -44,6 +46,13 @@ public abstract class MixinChunkEntities {
     @Inject(method = "addEntity", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     @SuppressWarnings("unchecked")
     private void eh$addEntity(Entity entity, CallbackInfo ci) {
+        Object cubic = ((ICubicChunk) this).eh$cubic();
+        if (cubic != null) {
+            // Кубический мир: сущность в список своего куба
+            ci.cancel();
+            CubicHooks.addEntity(cubic, entity);
+            return;
+        }
         HeightRange range = eh$extendedRange();
         if (range == null) {
             return;
@@ -81,6 +90,12 @@ public abstract class MixinChunkEntities {
     /** Вызывающие передают entity.chunkCoordY, т.е. реальную секцию */
     @Inject(method = "removeEntityAtIndex", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void eh$removeEntityAtIndex(Entity entity, int section, CallbackInfo ci) {
+        Object cubic = ((ICubicChunk) this).eh$cubic();
+        if (cubic != null) {
+            ci.cancel();
+            CubicHooks.removeEntity(cubic, entity, section);
+            return;
+        }
         HeightRange range = eh$extendedRange();
         if (range == null) {
             return;
@@ -97,7 +112,26 @@ public abstract class MixinChunkEntities {
         require = 4,
         allow = 4)
     private int eh$sectionToIndex(int section, int min, int max) {
+        Object cubic = ((ICubicChunk) this).eh$cubic();
+        if (cubic != null) {
+            // Кубический мир: номер куба без зажима в 0…15
+            return CubicHooks.clampCubeY(cubic, section);
+        }
         HeightRange range = eh$extendedRange();
         return MathHelper.clamp_int(range == null ? section : section - range.minSection(), min, max);
+    }
+
+    /** Список сущностей AABB-запроса: в кубическом мире — список куба (незагруженный — пустой) */
+    @Redirect(
+        method = { "getEntitiesWithinAABBForEntity", "getEntitiesOfTypeWithinAAAB" },
+        at = @At(
+            value = "FIELD",
+            target = "Lnet/minecraft/world/chunk/Chunk;entityLists:[Ljava/util/List;",
+            args = "array=get"),
+        require = 2,
+        allow = 2)
+    private List eh$entityList(List[] lists, int index) {
+        Object cubic = ((ICubicChunk) this).eh$cubic();
+        return cubic != null ? CubicHooks.entityList(cubic, index) : lists[index];
     }
 }

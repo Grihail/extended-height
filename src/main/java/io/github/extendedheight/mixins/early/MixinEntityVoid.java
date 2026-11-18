@@ -18,6 +18,12 @@ public abstract class MixinEntityVoid {
 
     @ModifyConstant(method = "onEntityUpdate", constant = @Constant(doubleValue = -64.0D), require = 1, allow = 1)
     private double eh$voidY(double value) {
-        return worldObj == null ? value : ExtendedHeight.getMinY(worldObj) - 64.0D;
+        if (worldObj == null) {
+            return value;
+        }
+        // Кубический мир: 64 блока ниже предела Y
+        Object cubic = ((io.github.extendedheight.core.ICubicWorld) worldObj).eh$cubic();
+        return cubic != null ? io.github.extendedheight.core.cubic.CubicHooks.voidY(cubic)
+            : ExtendedHeight.getMinY(worldObj) - 64.0D;
     }
 }
