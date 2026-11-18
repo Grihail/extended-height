@@ -26,11 +26,12 @@ import io.github.extendedheight.ExtendedHeightMod;
 import io.github.extendedheight.Tags;
 import io.github.extendedheight.core.cubic.CubicLimits;
 
-/** Хранилище измерения eh-cubic/: кубы и колонки, запись в потоке ThreadedFileIOBase, очередь незаписанного */
+/** Хранилище eh-cubic/: кубы (кодек v2) и колонки (NBT), запись в потоке ThreadedFileIOBase, очередь незаписанного */
 public final class CubicStorage implements IThreadedFileIO, Closeable {
 
     public static final String DIR = "eh-cubic";
-    public static final int INFO_FORMAT = 1;
+    /** 2 — формат v2 (палитра, однородные кубы в оглавлении, записи без дыр) */
+    public static final int INFO_FORMAT = 2;
     /** Записей за один вызов writeNextIO: ванильный поток спит 10 мс между вызовами */
     private static final int BATCH = 64;
     private static final long BATCH_NANOS = 20_000_000L;
@@ -107,7 +108,11 @@ public final class CubicStorage implements IThreadedFileIO, Closeable {
     private final Object writeLock = new Object();
 
     public final AtomicLong recordsWritten = new AtomicLong();
-    /** Время записи без ожидания очереди: NBT в байты, сжатие, файл */
+    /** Однородные кубы, записанные прямо в оглавление */
+    public final AtomicLong inlineWrites = new AtomicLong();
+    /** Записи, которые сжатие сделало короче */
+    public final AtomicLong deflatedWrites = new AtomicLong();
+    /** Время записи без ожидания очереди: кодек, сжатие, файл */
     public final AtomicLong writeNanos = new AtomicLong();
     public final AtomicLong writeErrors = new AtomicLong();
     public final AtomicLong corruptReads = new AtomicLong();
@@ -136,6 +141,14 @@ public final class CubicStorage implements IThreadedFileIO, Closeable {
     public NBTTagCompound initInfo(String generator) throws IOException {
         NBTTagCompound info = readInfo();
         if (info != null) {
+            if (info.getInteger("Format") != INFO_FORMAT) {
+                throw new IOException(
+                    root + ": cubic data format "
+                        + info.getInteger("Format")
+                        + " is not supported (this version reads "
+                        + INFO_FORMAT
+                        + ")");
+            }
             return info;
         }
         info = new NBTTagCompound();
@@ -221,20 +234,29 @@ public final class CubicStorage implements IThreadedFileIO, Closeable {
                 return ABSENT;
             }
             f = acquire(key, file);
-            EhRegionFile.Record r = f.read(indexOf(key), key.x, key.y, key.z);
+            EhRegionFile.Record r = f.read(indexOf(key));
             if (r == null) {
                 return ABSENT;
             }
-            if (r.empty) {
+            if (r.type == EhRegionFile.T_EMPTY) {
                 return EMPTY;
             }
+            if (r.type == EhRegionFile.T_INLINE) {
+                try {
+                    return new ReadResult(Status.DATA, CubeCodec.fromInline(r.inline), null);
+                } catch (RuntimeException e) {
+                    byte[] raw = new byte[8];
+                    EhRegionFile.putLong(raw, 0, r.inline);
+                    throw new CorruptRecordException("inline entry: " + e.getMessage(), raw);
+                }
+            }
             try {
-                return new ReadResult(
-                    Status.DATA,
-                    CompressedStreamTools.read(new DataInputStream(new ByteArrayInputStream(r.data))),
-                    null);
+                NBTTagCompound nbt = key.column
+                    ? CompressedStreamTools.read(new DataInputStream(new ByteArrayInputStream(r.data)))
+                    : CubeCodec.decode(r.data);
+                return new ReadResult(Status.DATA, nbt, null);
             } catch (IOException | RuntimeException e) {
-                throw new CorruptRecordException("NBT: " + e, r.data);
+                throw new CorruptRecordException("data: " + e, r.data);
             }
         } catch (CorruptRecordException e) {
             corruptReads.incrementAndGet();
@@ -298,12 +320,24 @@ public final class CubicStorage implements IThreadedFileIO, Closeable {
             long start = System.nanoTime();
             try {
                 f = acquire(key, fileOf(key));
+                long inline;
                 if (p.nbt == null) {
                     f.writeEmpty(indexOf(key));
+                } else if (!key.column && (inline = CubeCodec.inlineEntry(p.nbt)) != 0) {
+                    f.writeInline(indexOf(key), inline);
+                    inlineWrites.incrementAndGet();
                 } else {
-                    ByteArrayOutputStream bytes = new ByteArrayOutputStream(16384);
-                    CompressedStreamTools.write(p.nbt, new DataOutputStream(bytes));
-                    f.write(indexOf(key), key.x, key.y, key.z, bytes.toByteArray());
+                    byte[] raw;
+                    if (key.column) {
+                        ByteArrayOutputStream bytes = new ByteArrayOutputStream(4096);
+                        CompressedStreamTools.write(p.nbt, new DataOutputStream(bytes));
+                        raw = bytes.toByteArray();
+                    } else {
+                        raw = CubeCodec.encode(p.nbt);
+                    }
+                    CubeCodec.Packed packed = CubeCodec.pack(raw);
+                    f.write(indexOf(key), packed.bytes, packed.flags);
+                    if (packed.flags != 0) deflatedWrites.incrementAndGet();
                 }
                 recordsWritten.incrementAndGet();
                 writeNanos.addAndGet(System.nanoTime() - start);

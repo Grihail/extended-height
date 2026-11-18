@@ -32,10 +32,11 @@ import io.github.extendedheight.core.cubic.Cube;
 import io.github.extendedheight.core.cubic.CubeNbt;
 import io.github.extendedheight.core.cubic.CubicLimits;
 import io.github.extendedheight.core.cubic.SurfaceIndex;
+import io.github.extendedheight.core.cubic.io.CubeCodec;
 import io.github.extendedheight.core.cubic.io.CubicStorage;
 import io.github.extendedheight.core.cubic.io.EhRegionFile;
 
-/** Этап C1: NBT куба и колонки, файлы областей, индекс поверхности, level.dat, замер (фаза cubic-io) */
+/** C1 и формат v2: кодек куба, файлы областей, индекс поверхности, level.dat, замер (фаза cubic-io) */
 final class CubicStorageTests {
 
     /** SHA-256 level.dat мира 2048 без LastPlayed, снятый кодом до C1 (e6abcfa) */
@@ -93,6 +94,84 @@ final class CubicStorageTests {
         ColumnData colBack = CubeNbt.readColumn(viaBytes(CubeNbt.writeColumn(col)), -7, 12);
         String cd = diff(col, colBack);
         t.check("cubic: column NBT round trip (biomes, surface index, Level, pending)", cd == null, cd);
+        codecRoundTrip();
+    }
+
+    /** Кодек v2: палитра и свет туда-обратно; однородные кубы — в записи оглавления */
+    private void codecRoundTrip() throws IOException {
+        int bad = 0, total = 0, inlined = 0;
+        String first = null;
+        for (int kind = 0; kind < 4; kind++) {
+            for (int n = 0; n < 8; n++) {
+                Cube c = makeCube(kind, rand.nextInt(64) - 32, rand.nextInt(4096) - 2048, rand.nextInt(64) - 32);
+                if (c.isTrivial()) continue;
+                NBTTagCompound nbt = CubeNbt.writeCube(c, true);
+                long inline = CubeCodec.inlineEntry(nbt);
+                NBTTagCompound back = inline != 0 ? CubeCodec.fromInline(inline)
+                    : CubeCodec.decode(CubeCodec.encode(nbt));
+                if (inline != 0) inlined++;
+                total++;
+                String d = diff(c, CubeNbt.readCube(back, c.cx, c.cy, c.cz, true));
+                if (d != null) {
+                    bad++;
+                    if (first == null) first = "kind " + kind + ": " + d;
+                }
+            }
+        }
+        t.check(
+            "cubic: cube codec v2 round trip (" + total + " cubes, " + inlined + " uniform in the table entry)",
+            bad == 0 && inlined == 8,
+            bad + " differ, first: " + first + ", inlined " + inlined);
+
+        // Однородные варианты: id > 255 с Add, без неба, весь свет 15, грани, вода с meta
+        int ubad = 0;
+        String ufirst = null;
+        int[][] variants = { { 1, 0, 1, 0, 0 }, { 300, 5, 1, 1, 0x15 }, { 9, 7, 0, 1, 0 }, { 0, 0, 1, 0, 0x3F },
+            { 4095, 15, 1, 1, 1 } };
+        for (int[] v : variants) {
+            boolean sky = v[2] != 0;
+            Cube c = uniformCube(v[0], v[1], sky, v[3] != 0, 3, -7, 5);
+            c.lightEdges = v[4];
+            c.skyStale = v[4] == 1;
+            NBTTagCompound nbt = CubeNbt.writeCube(c, sky);
+            long inline = CubeCodec.inlineEntry(nbt);
+            String d = inline == 0 ? "not inlined"
+                : diff(c, CubeNbt.readCube(CubeCodec.fromInline(inline), 3, -7, 5, sky));
+            NBTTagCompound viaData = CubeCodec.decode(CubeCodec.encode(nbt));
+            if (d == null) d = diff(c, CubeNbt.readCube(viaData, 3, -7, 5, sky));
+            if (d != null) {
+                ubad++;
+                if (ufirst == null) ufirst = "id " + v[0] + ": " + d;
+            }
+        }
+        // Куб с тайлом не однородный, даже если блоки одни
+        Cube withTile = uniformCube(1, 0, true, false, 0, 0, 0);
+        withTile.tileEntities = makeCube(3, 0, 0, 0).tileEntities;
+        boolean tileKept = CubeCodec.inlineEntry(CubeNbt.writeCube(withTile, true)) == 0;
+        t.check(
+            "cubic: uniform cubes (Add, no sky, light 15, light edges) fit the table entry and come back",
+            ubad == 0 && tileKept,
+            ubad + " differ, first: " + ufirst + ", cube with a tile inlined: " + !tileKept);
+    }
+
+    /** Куб из одного блока со светом 0 или 15 */
+    private static Cube uniformCube(int id, int meta, boolean sky, boolean light15, int cx, int cy, int cz) {
+        Cube c = new Cube(cx, cy, cz);
+        ExtendedBlockStorage ebs = new ExtendedBlockStorage(cy << 4, sky);
+        java.util.Arrays.fill(ebs.getBlockLSBArray(), (byte) id);
+        if (id > 255) {
+            NibbleArray msb = new NibbleArray(4096, 4);
+            java.util.Arrays.fill(msb.data, (byte) ((id >> 8) * 0x11));
+            ebs.setBlockMSBArray(msb);
+        }
+        java.util.Arrays.fill(ebs.getMetadataArray().data, (byte) (meta * 0x11));
+        if (light15) {
+            java.util.Arrays.fill(ebs.getBlocklightArray().data, (byte) 0xFF);
+            if (sky) java.util.Arrays.fill(ebs.getSkylightArray().data, (byte) 0xFF);
+        }
+        ebs.removeInvalidBlocks();
+        c.setStorage(ebs);
+        return c;
     }
 
     // ---- фаза cubic-io ----
@@ -151,11 +230,55 @@ final class CubicStorageTests {
             afterReopen == 0,
             afterReopen + " differ");
         t.check(
-            "cubic-io: cubic.dat has format and Y limit",
+            "cubic-io: cubic.dat has format 2 and Y limit",
             info != null && info.getInteger("Format") == CubicStorage.INFO_FORMAT
+                && CubicStorage.INFO_FORMAT == 2
                 && info.getInteger("YLimitLog2") == CubicLimits.Y_LIMIT_LOG2,
             info);
         t.check("cubic-io: no write errors", s.writeErrors.get() == 0, s.writeErrors.get());
+        t.check(
+            "cubic-io: stone cubes went into the table entry (" + s.inlineWrites.get() + ")",
+            s.inlineWrites.get() > 0,
+            s.inlineWrites.get());
+        // Файл формата 1 и cubic.dat формата 1 — отказ
+        File oldFile = new File(dir, "old/c.0.0.0.ehc");
+        oldFile.getParentFile()
+            .mkdirs();
+        try (RandomAccessFile raw = new RandomAccessFile(oldFile, "rw")) {
+            byte[] head = new byte[64 + 4096 * 8];
+            System.arraycopy("EHCUBES\0".getBytes("US-ASCII"), 0, head, 0, 8);
+            head[9] = 1;
+            head[10] = 1;
+            head[11] = 9;
+            head[26] = 0x10;
+            raw.write(head);
+        }
+        boolean v1Refused = false;
+        try {
+            EhRegionFile.open(oldFile, EhRegionFile.Kind.CUBES, 0, 0, 0)
+                .close();
+        } catch (IOException e) {
+            v1Refused = e.getMessage()
+                .contains("unsupported format 1");
+        }
+        File oldRoot = new File(dir, "oldinfo");
+        new File(oldRoot, CubicStorage.DIR).mkdirs();
+        NBTTagCompound oldInfo = new NBTTagCompound();
+        oldInfo.setInteger("Format", 1);
+        try (java.io.OutputStream os = new java.io.FileOutputStream(
+            new File(new File(oldRoot, CubicStorage.DIR), "cubic.dat"))) {
+            CompressedStreamTools.writeCompressed(oldInfo, os);
+        }
+        boolean infoRefused = false;
+        try {
+            new CubicStorage(oldRoot, CubicLimits.Y_LIMIT_LOG2, 4, false).initInfo("selftest");
+        } catch (IOException e) {
+            infoRefused = true;
+        }
+        t.check(
+            "cubic-io: format 1 region file and cubic.dat Format 1 are refused",
+            v1Refused && infoRefused,
+            v1Refused + "/" + infoRefused);
     }
 
     /** Число несовпадений между записанным и прочитанным */
@@ -176,88 +299,104 @@ final class CubicStorageTests {
         return bad;
     }
 
-    /** Перезапись с ростом и уменьшением; 10 000 перезаписей и размер файла */
+    /** Перезапись с ростом и уменьшением; 10 000 перезаписей случайного размера и лишнее место */
     private void rewrites(File dir) throws Exception {
         dir.mkdirs();
         File file = new File(dir, "c.0.0.0.ehc");
         EhRegionFile f = EhRegionFile.open(file, EhRegionFile.Kind.CUBES, 0, 0, 0);
         byte[] small = randomBytes(300), big = randomBytes(5000);
-        f.write(0, 0, 0, 0, small);
-        int s1 = f.liveSectors();
-        f.write(0, 0, 0, 0, big);
-        int s2 = f.liveSectors();
-        f.write(0, 0, 0, 0, small);
-        int s3 = f.liveSectors();
-        EhRegionFile.Record r = f.read(0, 0, 0, 0);
+        f.write(0, small, 0);
+        long d1 = f.dataBytes();
+        f.write(0, big, 0);
+        long d2 = f.dataBytes();
+        f.write(0, small, 0);
+        long d3 = f.dataBytes();
+        EhRegionFile.Record r = f.read(0);
         t.check(
-            "cubic-io: rewrite grows and shrinks, old sectors freed",
-            s1 == 1 && s2 > s1 && s3 == s1 && r != null && java.util.Arrays.equals(r.data, small) && r.saveCounter == 3,
-            "sectors " + s1 + "/" + s2 + "/" + s3 + ", counter " + (r == null ? -1 : r.saveCounter));
-
+            "cubic-io: rewrite grows and shrinks, old space reused, no gap left",
+            d1 == 312 && d2 > d1
+                && d3 == d1
+                && f.freeBytes() == 0
+                && r != null
+                && java.util.Arrays.equals(r.data, small),
+            "data " + d1 + "/" + d2 + "/" + d3 + ", free " + f.freeBytes());
         f.close();
-        churn(new File(dir, "c.1.0.0.ehc"), true);
-        churn(new File(dir, "c.2.0.0.ehc"), false);
+
+        churn(new File(dir, "c.1.0.0.ehc"), 1024, true, true);
+        churn(new File(dir, "c.2.0.0.ehc"), 1024, false, true);
+        // Маленький файл: допуск свободного — 16 КБ, поэтому только в отчёт
+        churn(new File(dir, "c.3.0.0.ehc"), 64, true, false);
     }
 
-    /** 10 000 перезаписей 64 записей: размер любой (худший случай) или ±20 % от своего */
-    private void churn(File file, boolean anySize) throws Exception {
+    /** Заполнить records записей и 10 000 раз переписать: размер любой или ±20 % от своего */
+    private void churn(File file, int records, boolean anySize, boolean check) throws Exception {
         EhRegionFile f = EhRegionFile.open(file, EhRegionFile.Kind.CUBES, 0, 0, 0);
-        int records = 64;
         int[] base = new int[records];
         for (int i = 0; i < records; i++) base[i] = 100 + rand.nextInt(6000);
         Map<Integer, byte[]> live = new HashMap<>();
-        for (int i = 0; i < 10_000; i++) {
-            int idx = rand.nextInt(records);
+        long t0 = System.nanoTime();
+        for (int i = 0; i < records + 10_000; i++) {
+            int idx = i < records ? i : rand.nextInt(records);
             int size = anySize ? 100 + rand.nextInt(6000) : (int) (base[idx] * (0.8 + 0.4 * rand.nextDouble()));
             byte[] data = randomBytes(size);
-            f.write(idx, idx & 15, idx >> 8, (idx >> 4) & 15, data);
+            CubeCodec.Packed p = CubeCodec.pack(data);
+            f.write(idx, p.bytes, p.flags);
             live.put(idx, data);
         }
+        double writeMs = (System.nanoTime() - t0) / 1e6 / (records + 10_000);
         f.sync();
-        long liveBytes = (long) f.liveSectors() * EhRegionFile.SECTOR;
-        long dataBytes = f.length() - (long) f.headerSectors() * EhRegionFile.SECTOR;
+        long liveBytes = f.liveBytes(), dataBytes = f.dataBytes(), moves = f.moves();
+        long length = f.length();
         f.close();
+        long t1 = System.nanoTime();
         EhRegionFile g = EhRegionFile.open(file, EhRegionFile.Kind.CUBES, 0, 0, 0);
+        double openMs = (System.nanoTime() - t1) / 1e6;
         int bad = 0;
         for (Map.Entry<Integer, byte[]> e : live.entrySet()) {
-            int idx = e.getKey();
-            EhRegionFile.Record rec = g.read(idx, idx & 15, idx >> 8, (idx >> 4) & 15);
+            EhRegionFile.Record rec = g.read(e.getKey());
             if (rec == null || !java.util.Arrays.equals(rec.data, e.getValue())) bad++;
         }
-        int liveAfterReopen = g.liveSectors();
+        boolean sameMap = g.liveBytes() == liveBytes && g.dataBytes() == dataBytes
+            && length == g.headerBytes() + dataBytes;
         g.close();
-        String what = anySize ? "any size (worst case)" : "size ±20% of its own";
-        double growth = (double) dataBytes / liveBytes - 1;
+        String what = records + " records, " + (anySize ? "any size" : "size ±20% of its own");
+        double waste = (double) dataBytes / liveBytes - 1;
         t.info(
             String.format(
                 Locale.ROOT,
-                "cubic-io: 10000 rewrites, %s: file data %d B, live records %d B, free holes %.1f %%",
+                "cubic-io: 10000 rewrites, %s: data %d B, live records %d B, extra %.1f %%, moves %d"
+                    + " (%.2f per write), %.4f ms per write, open %.3f ms",
                 what,
                 dataBytes,
                 liveBytes,
-                growth * 100));
+                waste * 100,
+                moves,
+                moves / (double) (records + 10_000),
+                writeMs,
+                openMs));
         t.check(
-            "cubic-io: 10000 rewrites, " + what + ": all read back after reopen, same free map",
-            bad == 0 && liveAfterReopen * (long) EhRegionFile.SECTOR == liveBytes,
-            bad + " differ");
-        // Проект просил 10 %; при записи через копию и разных размерах дыры неизбежны, держим 25 %
-        t.check(
-            "cubic-io: 10000 rewrites, " + what + ": free holes within 25% of live records",
-            growth <= 0.25,
-            String.format(Locale.ROOT, "%.1f %%", growth * 100));
+            "cubic-io: 10000 rewrites, " + what + ": all read back after reopen, same space map, no tail",
+            bad == 0 && sameMap,
+            bad + " differ, same map " + sameMap);
+        if (check) {
+            t.check(
+                "cubic-io: 10000 rewrites, " + what + ": extra space within 8% of live records",
+                waste <= 0.08,
+                String.format(Locale.ROOT, "%.1f %%", waste * 100));
+        }
     }
 
-    /** Обрыв записи до таблицы; испорченный байт → CORRUPT, копия, остальные целы */
+    /** Обрыв записи до оглавления; испорченный байт → CORRUPT, копия, остальные целы */
     private void crashAndCorruption(File dir) throws Exception {
         dir.mkdirs();
         File file = new File(dir, "c.0.0.0.ehc");
         EhRegionFile f = EhRegionFile.open(file, EhRegionFile.Kind.CUBES, 0, 0, 0);
         byte[] v1 = randomBytes(1500), v2 = randomBytes(2500);
-        f.write(5, 5, 0, 0, v1);
+        f.write(5, v1, 0);
         boolean threw = false;
         EhRegionFile.testCrashBeforeTable = true;
         try {
-            f.write(5, 5, 0, 0, v2);
+            f.write(5, v2, 0);
         } catch (IOException e) {
             threw = true;
         } finally {
@@ -265,17 +404,24 @@ final class CubicStorageTests {
         }
         f.close();
         EhRegionFile g = EhRegionFile.open(file, EhRegionFile.Kind.CUBES, 0, 0, 0);
-        EhRegionFile.Record r = g.read(5, 5, 0, 0);
-        g.write(5, 5, 0, 0, v2);
-        EhRegionFile.Record r2 = g.read(5, 5, 0, 0);
+        EhRegionFile.Record r = g.read(5);
+        long dataAfterCrash = g.dataBytes();
+        g.write(5, v2, 0);
+        EhRegionFile.Record r2 = g.read(5);
         g.close();
+        EhRegionFile h = EhRegionFile.open(file, EhRegionFile.Kind.CUBES, 0, 0, 0);
+        EhRegionFile.Record r3 = h.read(5);
+        h.close();
         t.check(
-            "cubic-io: crash after data, before table -> old record intact; next write fine",
+            "cubic-io: crash after data, before table -> old record intact, torn tail is free; next write fine",
             threw && r != null
                 && java.util.Arrays.equals(r.data, v1)
+                && dataAfterCrash == 1512
                 && r2 != null
-                && java.util.Arrays.equals(r2.data, v2),
-            "threw " + threw);
+                && java.util.Arrays.equals(r2.data, v2)
+                && r3 != null
+                && java.util.Arrays.equals(r3.data, v2),
+            "threw " + threw + ", data after crash " + dataAfterCrash);
 
         // Испорченный байт через хранилище
         File sdir = new File(dir, "storage");
@@ -320,15 +466,15 @@ final class CubicStorageTests {
         s.writeCube(2, 2, 2, null);
         s.flush();
         EhRegionFile f = EhRegionFile.open(s.cubeFile(2, 2, 2), EhRegionFile.Kind.CUBES, 0, 0, 0);
-        int sectors = f.liveSectors();
-        boolean emptyEntry = f.isEmptyEntry(CubicStorage.cubeIndex(2, 2, 2));
+        long dataBytes = f.dataBytes();
+        boolean emptyEntry = f.typeAt(CubicStorage.cubeIndex(2, 2, 2)) == EhRegionFile.T_EMPTY;
         f.close();
         t.check(
-            "cubic-io: EMPTY cube uses no sectors and reads as EMPTY",
-            sectors == 0 && emptyEntry
+            "cubic-io: EMPTY cube uses no data bytes and reads as EMPTY",
+            dataBytes == 0 && emptyEntry
                 && s.readCube(2, 2, 2).status == CubicStorage.Status.EMPTY
                 && s.readCube(2, 3, 2).status == CubicStorage.Status.ABSENT,
-            "sectors " + sectors);
+            "data bytes " + dataBytes);
 
         int[] edges = { -17, -16, -1, 0, 15, 16 };
         List<Cube> cubes = new ArrayList<>();
@@ -662,6 +808,38 @@ final class CubicStorageTests {
         long t4 = System.nanoTime();
         r.close();
         t.check("cubic-io: bench cubes read back", bad == 0, bad);
+        // Оглавление, лишнее место и открытие файла
+        long live = 0, data = 0;
+        int inline = 0, records = 0;
+        long to = System.nanoTime();
+        for (File f : files == null ? new File[0] : files) {
+            String[] p = f.getName()
+                .split("\\.");
+            EhRegionFile rf = EhRegionFile.open(
+                f,
+                EhRegionFile.Kind.CUBES,
+                Integer.parseInt(p[1]),
+                Integer.parseInt(p[2]),
+                Integer.parseInt(p[3]));
+            live += rf.liveBytes();
+            data += rf.dataBytes();
+            int[] c = rf.typeCounts();
+            inline += c[EhRegionFile.T_INLINE];
+            records += c[EhRegionFile.T_RECORD];
+            rf.close();
+        }
+        double openMs = (System.nanoTime() - to) / 1e6 / Math.max(1, files == null ? 0 : files.length);
+        t.benchLine(
+            String.format(
+                Locale.ROOT,
+                "cubic-io table_inline_share=%.3f (of all cubes) inline_of_nonempty=%.3f records=%d deflated=%d"
+                    + " extra_space_pct=%.1f open_ms_per_file=%.3f",
+                inline / (double) n,
+                inline / (double) Math.max(1, nonEmpty),
+                records,
+                s.deflatedWrites.get(),
+                100.0 * (data - live) / Math.max(1, live),
+                openMs));
         double snapUs = (t1 - t0) / 1e3 / n, ioUs = (t2 - t1) / 1e3 / n, totalWriteUs = (t2 - t0) / 1e3 / n;
         double readUs = (t4 - t3) / 1e3 / n;
         t.benchLine(
@@ -676,7 +854,7 @@ final class CubicStorageTests {
         t.benchLine(
             String.format(
                 Locale.ROOT,
-                "cubic-io write_io_busy_ms_per_cube=%.4f (IO thread work: NBT bytes + deflate + file)",
+                "cubic-io write_io_busy_ms_per_cube=%.4f (IO thread work: codec v2 + deflate if smaller + file)",
                 s.writeNanos.get() / 1e6 / n));
         t.benchLine(
             String.format(
@@ -685,7 +863,8 @@ final class CubicStorageTests {
                 ioUs / 1000));
         t.benchLine(String.format(Locale.ROOT, "cubic-io write_total_ms_per_cube=%.4f", totalWriteUs / 1000));
         t.benchLine(
-            String.format(Locale.ROOT, "cubic-io read_ms_per_cube=%.4f (file + inflate + NBT + cube)", readUs / 1000));
+            String
+                .format(Locale.ROOT, "cubic-io read_ms_per_cube=%.4f (file + inflate + codec + cube)", readUs / 1000));
         t.benchLine(
             String.format(
                 Locale.ROOT,

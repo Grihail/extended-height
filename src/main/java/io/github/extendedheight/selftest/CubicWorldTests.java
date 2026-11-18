@@ -38,6 +38,7 @@ import io.github.extendedheight.core.cubic.CubeWriter;
 import io.github.extendedheight.core.cubic.CubicColumn;
 import io.github.extendedheight.core.cubic.CubicWorld;
 import io.github.extendedheight.core.cubic.io.CubicStorage;
+import io.github.extendedheight.core.cubic.io.EhRegionFile;
 import io.github.extendedheight.selftest.bench2048.RootsCubicWorldProvider;
 
 /** Фаза cubic (C2): мир «корни∞» 4264 на сервере — генерация, сохранение, выгрузка, загрузка, сущности, счётчики */
@@ -150,6 +151,7 @@ final class CubicWorldTests {
         double writeMsPerRecord = (st.writeNanos.get() - wr0) / 1e6 / Math.max(1, records);
         long diskBytes = dirBytes(new File(st.root, "cubes"));
         cw.reopenStorage();
+        int[] types = tableTypes(new File(st.root, "cubes"));
         long usedEmpty = usedHeap();
 
         // ---- 3. загрузка с диска: хеши те же ----
@@ -322,6 +324,40 @@ final class CubicWorldTests {
         t.benchLine(String.format(Locale.ROOT, "cubic heap_mb_per_1000_cubes_generated %.2f", mbGen));
         t.benchLine(String.format(Locale.ROOT, "cubic heap_mb_per_1000_cubes_loaded %.2f", mbLoaded));
         t.benchLine(String.format(Locale.ROOT, "cubic non_empty_share %.3f", nonEmpty / (double) total));
+        t.benchLine(
+            String.format(
+                Locale.ROOT,
+                "cubic disk_bytes_per_cube %.0f disk_bytes_per_nonempty_cube %.0f",
+                diskBytes / (double) total,
+                diskBytes / (double) Math.max(1, nonEmpty)));
+        t.benchLine(
+            String.format(
+                Locale.ROOT,
+                "cubic table_empty %d table_inline %d table_records %d inline_share %.3f",
+                types[EhRegionFile.T_EMPTY],
+                types[EhRegionFile.T_INLINE],
+                types[EhRegionFile.T_RECORD],
+                types[EhRegionFile.T_INLINE] / (double) total));
+    }
+
+    /** Записи оглавлений всех файлов кубов по типам */
+    private static int[] tableTypes(File dir) throws java.io.IOException {
+        int[] sum = new int[4];
+        File[] files = dir.listFiles();
+        for (File f : files == null ? new File[0] : files) {
+            String[] p = f.getName()
+                .split("\\.");
+            EhRegionFile r = EhRegionFile.open(
+                f,
+                EhRegionFile.Kind.CUBES,
+                Integer.parseInt(p[1]),
+                Integer.parseInt(p[2]),
+                Integer.parseInt(p[3]));
+            int[] c = r.typeCounts();
+            r.close();
+            for (int i = 0; i < 4; i++) sum[i] += c[i];
+        }
+        return sum;
     }
 
     /** Рельеф кубов коробки вне мира: по колонкам и вразброс — те же хеши; мс на куб для обоих порядков */
