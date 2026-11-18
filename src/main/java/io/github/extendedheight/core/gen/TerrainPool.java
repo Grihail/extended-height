@@ -63,7 +63,7 @@ public final class TerrainPool {
         TerrainThread(Runnable r, int n) {
             super(r, "EH terrain #" + n);
             setDaemon(true);
-            setPriority(Thread.NORM_PRIORITY - 1);
+            setPriority(Thread.MIN_PRIORITY);
         }
     }
 
@@ -71,14 +71,15 @@ public final class TerrainPool {
         return Thread.currentThread() instanceof TerrainThread;
     }
 
-    /** Число потоков из конфига: -1 — ядра минус 2 (не меньше 1), 0 — пул выключен */
+    /** Число потоков из конфига: -1 — четверть ядер (от 1 до 4), 0 — пул выключен */
     public static int configuredThreads() {
         int n = EhConfig.terrainThreads;
         if (n < 0) {
             n = Math.max(
                 1,
                 Runtime.getRuntime()
-                    .availableProcessors() - 2);
+                    .availableProcessors() / 4);
+            n = Math.min(4, n);
         }
         return n;
     }
@@ -105,6 +106,8 @@ public final class TerrainPool {
     private static final int DEFAULT_PRIORITY = 1000;
     /** Колонки игроков (x, z парами) — ближние задачи первыми; пишет главный поток */
     private static volatile int[] focus = new int[0];
+    /** Игроки с направлением взгляда: четвёрки (x, z, dx, dz); пишет главный поток */
+    private static volatile double[] view = new double[0];
     /** Колонка, которую ждёт главный поток: её окрестность первой */
     private static volatile long urgent = Long.MIN_VALUE;
 
@@ -149,11 +152,20 @@ public final class TerrainPool {
         return r -> pool.execute(new Task(r, priority(cx, cz)));
     }
 
-    /** 0 — у колонки, которую ждут; иначе расстояние до ближайшего игрока + 1 */
+    /** 0 — у колонки, которую ждут; иначе расстояние до ближайшего игрока + 1 (с учётом взгляда — в четвертях) */
     static int priority(int cx, int cz) {
         long u = urgent;
         if (u != Long.MIN_VALUE && Math.max(Math.abs((int) (u >> 32) - cx), Math.abs((int) u - cz)) <= 2) {
             return 0;
+        }
+        double[] v = view;
+        if (v.length >= 4) {
+            // Впереди по взгляду раньше, сбоку и сзади позже
+            double best = Double.MAX_VALUE;
+            for (int i = 0; i + 3 < v.length; i += 4) {
+                best = Math.min(best, ViewOrder.score(v[i], v[i + 1], v[i + 2], v[i + 3], cx, cz));
+            }
+            return (int) Math.min(best * 4, 1 << 22) + 1;
         }
         int[] f = focus;
         if (f.length == 0) {
@@ -179,6 +191,11 @@ public final class TerrainPool {
     /** Главный поток: колонки игроков */
     public static void setFocus(int[] columns) {
         focus = columns;
+    }
+
+    /** Главный поток: игроки для порядка по взгляду — четвёрки (x, z блока, направление x, z); пусто — без взгляда */
+    public static void setView(double[] players) {
+        view = EhConfig.viewFirst ? players : new double[0];
     }
 
     /** Главный поток ждёт колонку (или Long.MIN_VALUE — не ждёт) */
@@ -219,6 +236,7 @@ public final class TerrainPool {
             executor = null;
         }
         clear();
+        BlockTables.reset();
     }
 
     /** Сбросить кэш (колонки в работе отменяются) */

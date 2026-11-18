@@ -14,6 +14,8 @@ import net.minecraft.client.settings.GameSettings;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.util.MathHelper;
 import net.minecraft.world.World;
+import net.minecraft.world.chunk.Chunk;
+import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
 import org.lwjgl.opengl.ARBOcclusionQuery;
 import org.lwjgl.opengl.GLContext;
@@ -92,24 +94,15 @@ public abstract class MixinRenderGlobal {
         return theWorld == null ? HeightRange.VANILLA : ExtendedHeight.getRange((World) theWorld);
     }
 
-    /** Наибольший бюджет пересборки рендер-чанков за кадр, нс (первый в очереди собирается всегда) */
-    @Unique
-    private static final long EH_REBUILD_BUDGET_NS = 4_000_000L;
-    /** Наименьший бюджет пересборки за кадр, нс */
-    @Unique
-    private static final long EH_REBUILD_BUDGET_MIN_NS = 500_000L;
-
-    /** Прошлый вызов updateRenderers и сглаженный промежуток между вызовами (≈ кадр), нс */
-    @Unique
-    private long eh$lastUpdateCall;
-    @Unique
-    private long eh$frameNanos = 8_000_000L;
     /** Сколько ближайших кандидатов отбирается за проход очереди */
     @Unique
     private static final int EH_REBUILD_PICK = 48;
-    /** Вне пирамиды видимости рендерер считается во столько раз дальше (по квадрату расстояния) */
+    /** Вне пирамиды видимости: ключ сдвигается за все видимые (квадрат расстояния не больше ~60 000) */
     @Unique
-    private static final float EH_OUT_OF_VIEW_FACTOR = 4.0F;
+    private static final float EH_OUT_OF_VIEW_OFFSET = 1.0e7F;
+    /** Ближе этого (квадрат, 1,5 секции) рендерер собирается как видимый: камера рядом, поворот мгновенный */
+    @Unique
+    private static final float EH_NEAR_SQ = 24.0F * 24.0F;
 
     @Unique
     private final WorldRenderer[] eh$pick = new WorldRenderer[EH_REBUILD_PICK];
@@ -123,12 +116,15 @@ public abstract class MixinRenderGlobal {
         if (force || theWorld == null || eh$range().isVanilla()) {
             return;
         }
+        RenderStats.updateCalls++;
         long start = System.nanoTime();
         if (RenderStats.VANILLA_REBUILDS) {
             eh$updateStart = start;
             return;
         }
-        cir.setReturnValue(eh$rebuildWithBudget(viewer));
+        boolean empty = eh$rebuildWithBudget(viewer);
+        // Один проход за кадр: ванильный цикл «собирать до срока кадра» при ограничении FPS съедал весь кадр
+        cir.setReturnValue(RenderStats.OLD_REBUILD ? empty : true);
         RenderStats.rebuildNanos += System.nanoTime() - start;
     }
 
@@ -144,17 +140,59 @@ public abstract class MixinRenderGlobal {
         }
     }
 
+    /** Прошлый вызов (раз в кадр), сглаженный кадр, нс, и номер кадра */
+    @Unique
+    private long eh$lastCall;
+    @Unique
+    private long eh$frameNanos = 8_000_000L;
+    @Unique
+    private int eh$frame;
+
+    /** Сколько ждать соседний чанк перед сборкой секции без него, нс */
+    @Unique
+    private static final long EH_NEIGHBOR_WAIT_NS = 1_000_000_000L;
+    /**
+     * По столбцу окна (x mod ширина, z mod глубина): кадр проверки, ждёт ли, его чанк и начало ожидания (0 — не ждёт)
+     */
+    @Unique
+    private int[] eh$colFrame = new int[0];
+    @Unique
+    private boolean[] eh$colWait = new boolean[0];
+    @Unique
+    private long[] eh$colKey = new long[0];
+    @Unique
+    private long[] eh$colSince = new long[0];
+    @Unique
+    private int eh$pcx, eh$pcz;
+    @Unique
+    private long eh$now;
+
+    /** Бюджет — четверть сглаженного кадра, от 0,5 до 4 мс */
+    @Unique
+    private long eh$budget(long start) {
+        if (eh$lastCall != 0) {
+            eh$frameNanos += (Math.min(start - eh$lastCall, 100_000_000L) - eh$frameNanos) / 16;
+        }
+        eh$lastCall = start;
+        return Math.max(500_000L, Math.min(4_000_000L, eh$frameNanos / 4));
+    }
+
     @Unique
     @SuppressWarnings("unchecked")
     private boolean eh$rebuildWithBudget(EntityLivingBase viewer) {
         long start = System.nanoTime();
-        // Бюджет — четверть среднего кадра, от 0,5 до 4 мс: пересборка занимает не больше четверти кадра
-        if (eh$lastUpdateCall != 0) {
-            long interval = Math.min(start - eh$lastUpdateCall, 100_000_000L);
-            eh$frameNanos += (interval - eh$frameNanos) / 16;
+        long budget = eh$budget(start);
+        eh$frame++;
+        int cols = renderChunksWide * renderChunksDeep;
+        if (eh$colFrame.length < cols) {
+            eh$colFrame = new int[cols];
+            eh$colWait = new boolean[cols];
+            eh$colKey = new long[cols];
+            eh$colSince = new long[cols];
         }
-        eh$lastUpdateCall = start;
-        long budget = Math.max(EH_REBUILD_BUDGET_MIN_NS, Math.min(EH_REBUILD_BUDGET_NS, eh$frameNanos / 4));
+        eh$pcx = MathHelper.floor_double(viewer.posX) >> 4;
+        eh$pcz = MathHelper.floor_double(viewer.posZ) >> 4;
+        eh$now = start;
         List<WorldRenderer> queue = worldRenderersToUpdate;
         boolean timeLeft = true;
         boolean first = true;
@@ -168,14 +206,14 @@ public abstract class MixinRenderGlobal {
                     timeLeft = false;
                     break;
                 }
-                first = false;
                 WorldRenderer renderer = eh$pick[i];
+                first = false;
                 renderer.updateRenderer(viewer);
                 renderer.needsUpdate = false;
             }
             // Собранные и пустые места убираются из очереди
             int w = 0;
-            for (int r = 0, n = queue.size(); r < n; r++) {
+            for (int r = 0, size = queue.size(); r < size; r++) {
                 WorldRenderer renderer = queue.get(r);
                 if (renderer != null && renderer.needsUpdate) {
                     queue.set(w++, renderer);
@@ -189,7 +227,41 @@ public abstract class MixinRenderGlobal {
         return queue.isEmpty();
     }
 
-    /** Ближайшие по ключу расстояние^2 (вне видимости — дальше) рендереры очереди в eh$pick, по возрастанию */
+    /** Столбец ждёт соседний по стороне чанк внутри дальности (не дольше секунды); раз в кадр на столбец */
+    @Unique
+    private boolean eh$columnWaits(int cx, int cz) {
+        int slot = Math.floorMod(cz, renderChunksDeep) * renderChunksWide + Math.floorMod(cx, renderChunksWide);
+        if (eh$colFrame[slot] == eh$frame) {
+            return eh$colWait[slot];
+        }
+        eh$colFrame[slot] = eh$frame;
+        long key = (long) cx << 32 | cz & 0xFFFFFFFFL;
+        if (eh$colKey[slot] != key) {
+            eh$colKey[slot] = key;
+            eh$colSince[slot] = 0;
+        }
+        int reach = renderDistanceChunks;
+        boolean missing = false;
+        for (int d = 0; d < 4 && !missing; d++) {
+            int nx = cx + (d == 0 ? 1 : d == 1 ? -1 : 0), nz = cz + (d == 2 ? 1 : d == 3 ? -1 : 0);
+            missing = Math.max(Math.abs(nx - eh$pcx), Math.abs(nz - eh$pcz)) <= reach
+                && theWorld.getChunkFromChunkCoords(nx, nz)
+                    .isEmpty();
+        }
+        if (!missing) {
+            eh$colSince[slot] = 0;
+        } else if (eh$colSince[slot] == 0) {
+            eh$colSince[slot] = eh$now;
+        }
+        boolean wait = missing && eh$now - eh$colSince[slot] < EH_NEIGHBOR_WAIT_NS;
+        if (wait) {
+            RenderStats.deferred++;
+        }
+        eh$colWait[slot] = wait;
+        return wait;
+    }
+
+    /** Ближайшие по ключу рендереры очереди в eh$pick: сначала видимые по расстоянию, потом остальные */
     @Unique
     private int eh$pickNearest(List<WorldRenderer> queue, EntityLivingBase viewer) {
         int count = 0;
@@ -198,9 +270,15 @@ public abstract class MixinRenderGlobal {
             if (renderer == null || !renderer.needsUpdate) {
                 continue;
             }
+            // Соседний чанк ещё не пришёл: собрали бы сейчас и ещё раз после него
+            if (!RenderStats.OLD_REBUILD && eh$columnWaits(renderer.posX >> 4, renderer.posZ >> 4)) {
+                continue;
+            }
             float key = renderer.distanceToEntitySquared(viewer);
-            if (!renderer.isInFrustum) {
-                key *= EH_OUT_OF_VIEW_FACTOR;
+            if (RenderStats.OLD_REBUILD) {
+                key *= renderer.isInFrustum ? 1.0F : 4.0F;
+            } else if (!renderer.isInFrustum && key > EH_NEAR_SQ) {
+                key += EH_OUT_OF_VIEW_OFFSET;
             }
             if (count == EH_REBUILD_PICK && key >= eh$pickKey[count - 1]) {
                 continue;
@@ -227,6 +305,9 @@ public abstract class MixinRenderGlobal {
     /** Отсечение в тумане в этом кадре: включено, небо сверху/снизу цвета тумана, глаз, квадрат дальности */
     @Unique
     private boolean eh$fogCull, eh$fogUp, eh$fogDown;
+    /** Кадр расширенного мира с камерой */
+    @Unique
+    private boolean eh$extendedFrame;
     @Unique
     private double eh$eyeX, eh$eyeY, eh$eyeZ;
     @Unique
@@ -236,10 +317,15 @@ public abstract class MixinRenderGlobal {
     @Inject(method = "clipRenderersByFrustum", at = @At("HEAD"), require = 1, allow = 1)
     private void eh$prepareFogCull(ICamera camera, float partialTicks, CallbackInfo ci) {
         eh$fogCull = false;
-        if (theWorld == null || eh$range().isVanilla()
-            || mc.renderViewEntity == null
-            || mc.gameSettings.renderDistanceChunks < 4
-            || RenderStats.VANILLA_SKY
+        eh$extendedFrame = theWorld != null && !eh$range().isVanilla() && mc.renderViewEntity != null;
+        if (!eh$extendedFrame) {
+            return;
+        }
+        EntityLivingBase view = mc.renderViewEntity;
+        eh$eyeX = view.lastTickPosX + (view.posX - view.lastTickPosX) * partialTicks;
+        eh$eyeY = view.lastTickPosY + (view.posY - view.lastTickPosY) * partialTicks;
+        eh$eyeZ = view.lastTickPosZ + (view.posZ - view.lastTickPosZ) * partialTicks;
+        if (mc.gameSettings.renderDistanceChunks < 4 || RenderStats.VANILLA_SKY
             || !GLContext.getCapabilities().GL_NV_fog_distance) {
             return;
         }
@@ -248,10 +334,6 @@ public abstract class MixinRenderGlobal {
         if (!eh$fogUp && !eh$fogDown) {
             return;
         }
-        EntityLivingBase view = mc.renderViewEntity;
-        eh$eyeX = view.lastTickPosX + (view.posX - view.lastTickPosX) * partialTicks;
-        eh$eyeY = view.lastTickPosY + (view.posY - view.lastTickPosY) * partialTicks;
-        eh$eyeZ = view.lastTickPosZ + (view.posZ - view.lastTickPosZ) * partialTicks;
         float far = renderDistanceChunks * 16.0F + EH_FOG_CULL_MARGIN;
         eh$fogFarSq = far * far;
         eh$fogCull = true;
@@ -288,17 +370,55 @@ public abstract class MixinRenderGlobal {
         r.updateInFrustum(camera);
     }
 
-    /** Видимые с прошлых проверок, но уже ушедшие за туман, тоже не рисуются */
+    /** После проверки пирамиды: туман, видимость грязных пустых, счёт дыр для стенда */
     @Inject(method = "clipRenderersByFrustum", at = @At("TAIL"), require = 1, allow = 1)
-    private void eh$cullFogged(ICamera camera, float partialTicks, CallbackInfo ci) {
-        if (!eh$fogCull) {
+    private void eh$afterClip(ICamera camera, float partialTicks, CallbackInfo ci) {
+        if (!eh$extendedFrame) {
             return;
         }
+        boolean viewFirst = !RenderStats.OLD_REBUILD;
         for (WorldRenderer r : worldRenderers) {
-            if (r.isInFrustum && eh$hiddenInFog(r)) {
+            if (viewFirst && r.needsUpdate && r.skipAllRenderPasses()) {
+                // Собранный пустым ваниль больше не проверяет; пришёл чанк — порядок сборки должен знать видимость
+                r.isInFrustum = !(eh$fogCull && eh$hiddenInFog(r))
+                    && camera.isBoundingBoxInFrustum(r.rendererBoundingBox);
+            } else if (eh$fogCull && r.isInFrustum && eh$hiddenInFog(r)) {
+                // Видимые с прошлых проверок, но уже ушедшие за туман, тоже не рисуются
                 r.isInFrustum = false;
             }
         }
+        if (RenderStats.trackHoles) {
+            eh$countHoles(camera);
+        }
+    }
+
+    /** Стенд: дыры — непустые секции в пирамиде (своя проверка), у которых ещё нет собранной геометрии */
+    @Unique
+    private void eh$countHoles(ICamera camera) {
+        HeightRange range = eh$range();
+        EntityLivingBase view = mc.renderViewEntity;
+        float far = renderDistanceChunks * 16.0F;
+        int holes = 0;
+        float nearest = Float.MAX_VALUE;
+        for (WorldRenderer r : worldRenderers) {
+            if (!r.needsUpdate || !r.skipRenderPass[0] || !r.skipRenderPass[1]) {
+                continue;
+            }
+            float d = (float) Math.sqrt(r.distanceToEntitySquared(view));
+            if (d > far || !camera.isBoundingBoxInFrustum(r.rendererBoundingBox)) {
+                continue;
+            }
+            Chunk c = theWorld.getChunkFromChunkCoords(r.posX >> 4, r.posZ >> 4);
+            ExtendedBlockStorage[] storage = c.getBlockStorageArray();
+            int index = range.sectionIndex(r.posY);
+            if (index < 0 || index >= storage.length || storage[index] == null || storage[index].isEmpty()) {
+                continue;
+            }
+            holes++;
+            nearest = Math.min(nearest, d);
+        }
+        RenderStats.holes = holes;
+        RenderStats.nearestHole = holes == 0 ? -1 : nearest;
     }
 
     /** Лимит дальности 16 в расширенном мире; loadRenderers и sortAndRender должны читать одно значение */
@@ -430,6 +550,13 @@ public abstract class MixinRenderGlobal {
         int bz2 = MathHelper.bucketInt(z2, 16);
         int s1 = Math.max(MathHelper.bucketInt(y1, 16), range.minSection());
         int s2 = Math.min(MathHelper.bucketInt(y2, 16), range.maxSection());
+        // Стенд: столбец целиком — пришёл чанк, иначе — изменение блока или света
+        boolean column = y2 - y1 > 64;
+        if (column) {
+            RenderStats.markColumn++;
+        } else {
+            RenderStats.markSmall++;
+        }
         for (int bx = bx1; bx <= bx2; ++bx) {
             int ix = Math.floorMod(bx, renderChunksWide);
             for (int section = s1; section <= s2; ++section) {
@@ -440,6 +567,11 @@ public abstract class MixinRenderGlobal {
                     if (renderer != null && renderer.posY == section << 4 && !renderer.needsUpdate) {
                         worldRenderersToUpdate.add(renderer);
                         renderer.markDirty();
+                        if (column) {
+                            RenderStats.dirtyColumn++;
+                        } else {
+                            RenderStats.dirtySmall++;
+                        }
                     }
                 }
             }

@@ -39,6 +39,8 @@ public final class PregenScheduler {
     private static final long MARGIN_NANOS = 3_000_000L;
     /** Пересчёт списка кандидатов игрока не чаще, чем раз в столько тиков */
     private static final int REPLAN_TICKS = 10;
+    /** Столько первых кандидатов плана ставится в пул сразу */
+    private static final int PREFETCH_AHEAD = 96;
 
     private static PregenScheduler instance;
 
@@ -49,6 +51,8 @@ public final class PregenScheduler {
         boolean hasLast;
         int planTick;
         int planChunkX = Integer.MIN_VALUE, planChunkZ = Integer.MIN_VALUE;
+        /** Направление на момент плана */
+        double planDirX, planDirZ;
         final List<long[]> queue = new ArrayList<>();
     }
 
@@ -176,6 +180,7 @@ public final class PregenScheduler {
     /** Колонки игроков расширенных измерений для приоритета задач пула: ближние к игроку считаются первыми */
     private static void updateFocus(MinecraftServer server) {
         List<Integer> cols = new ArrayList<>();
+        List<double[]> view = new ArrayList<>();
         for (WorldServer world : server.worldServers) {
             if (!ExtendedHeight.isExtended(world)) {
                 continue;
@@ -184,13 +189,20 @@ public final class PregenScheduler {
                 EntityPlayerMP p = (EntityPlayerMP) o;
                 cols.add((int) Math.floor(p.posX) >> 4);
                 cols.add((int) Math.floor(p.posZ) >> 4);
+                double[] d = ViewOrder.direction(p);
+                view.add(new double[] { p.posX, p.posZ, d[0], d[1] });
             }
         }
         int[] f = new int[cols.size()];
         for (int i = 0; i < f.length; i++) {
             f[i] = cols.get(i);
         }
+        double[] v = new double[view.size() * 4];
+        for (int i = 0; i < view.size(); i++) {
+            System.arraycopy(view.get(i), 0, v, i * 4, 4);
+        }
         TerrainPool.setFocus(f);
+        TerrainPool.setView(v);
     }
 
     /** Сглаженная скорость игрока, блоков за тик */
@@ -207,12 +219,20 @@ public final class PregenScheduler {
     /** Кандидаты: чанки в радиусе view + кольцо у текущего и упреждённого положения, ближние к игроку первыми */
     private void plan(WorldServer world, EntityPlayerMP player, PlayerState st, int view) {
         int pcx = (int) Math.floor(player.posX) >> 4, pcz = (int) Math.floor(player.posZ) >> 4;
-        if (tick - st.planTick < REPLAN_TICKS && pcx == st.planChunkX && pcz == st.planChunkZ && !st.queue.isEmpty()) {
+        // Направление взгляда и движения: впереди — первыми; поворот больше ~30° — план заново
+        double[] dir = EhConfig.viewFirst ? ViewOrder.direction(player) : new double[2];
+        double tx = dir[0] - st.planDirX, tz = dir[1] - st.planDirZ;
+        if (tick - st.planTick < REPLAN_TICKS && pcx == st.planChunkX
+            && pcz == st.planChunkZ
+            && tx * tx + tz * tz < 0.25
+            && !st.queue.isEmpty()) {
             return;
         }
         st.planTick = tick;
         st.planChunkX = pcx;
         st.planChunkZ = pcz;
+        st.planDirX = dir[0];
+        st.planDirZ = dir[1];
         st.queue.clear();
         ChunkProviderServer cps = world.theChunkProviderServer;
         AnvilChunkLoader disk = cps.currentChunkLoader instanceof AnvilChunkLoader
@@ -227,6 +247,15 @@ public final class PregenScheduler {
             for (int x = c[0] - r; x <= c[0] + r; x++) {
                 for (int z = c[1] - r; z <= c[1] + r; z++) {
                     long key = ChunkCoordIntPair.chunkXZ2Int(x, z);
+                    // Кольцо сверх дальности — только впереди: позади и сбоку чанки скоро не понадобятся
+                    int near = Math.min(
+                        Math.max(Math.abs(x - pcx), Math.abs(z - pcz)),
+                        Math.max(Math.abs(x - fcx), Math.abs(z - fcz)));
+                    if (EhConfig.viewFirst && near > view
+                        && (x - pcx) * dir[0] + (z - pcz) * dir[1]
+                            <= 0.3 * Math.max(Math.abs(x - pcx), Math.abs(z - pcz))) {
+                        continue;
+                    }
                     if (!seen.add(key) || cps.chunkExists(x, z)) {
                         continue;
                     }
@@ -235,7 +264,10 @@ public final class PregenScheduler {
                         continue;
                     }
                     long dx = x - pcx, dz = z - pcz;
-                    st.queue.add(new long[] { dx * dx + dz * dz, x, z });
+                    long order = EhConfig.viewFirst
+                        ? (long) (ViewOrder.score(player.posX, player.posZ, dir[0], dir[1], x, z) * 1024)
+                        : dx * dx + dz * dz;
+                    st.queue.add(new long[] { order, x, z });
                 }
             }
         }
@@ -250,7 +282,8 @@ public final class PregenScheduler {
         // G5: рельеф всей очереди — в пул потоков сразу, ближние первыми
         if (cps.currentChunkProvider instanceof IParallelTerrain) {
             IParallelTerrain terrain = (IParallelTerrain) cps.currentChunkProvider;
-            for (int i = st.queue.size() - 1; i >= 0; i--) {
+            // В пул — только ближайшие по порядку: остальное поставит следующий план, если ещё понадобится
+            for (int i = st.queue.size() - 1; i >= Math.max(0, st.queue.size() - PREFETCH_AHEAD); i--) {
                 long[] c = st.queue.get(i);
                 TerrainPool.prefetch(world, terrain, (int) c[1], (int) c[2]);
             }

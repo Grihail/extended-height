@@ -12,6 +12,8 @@ import io.github.extendedheight.api.gen.SectionWriter;
 public final class RootsTerrain {
 
     private final RootsDensity density;
+    /** Коды блоков секции: массив потока, sample перезаписывает его целиком */
+    private final ThreadLocal<byte[]> codesBuffer = ThreadLocal.withInitial(() -> new byte[4096]);
 
     public RootsTerrain(long seed) {
         this.density = new RootsDensity(seed);
@@ -30,7 +32,7 @@ public final class RootsTerrain {
 
     /** Заполняет секцию sy колонки (cx, cz); писать можно только в out, воздух не ставится */
     public void fillSection(int cx, int sy, int cz, SectionWriter out) {
-        byte[] codes = new byte[4096];
+        byte[] codes = codesBuffer.get();
         int kind = density.sample(cx, sy, cz, codes);
         if (kind == RootsDensity.ALL_AIR) {
             return;

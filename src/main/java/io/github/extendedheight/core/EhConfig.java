@@ -21,8 +21,11 @@ public final class EhConfig {
     public static final int DEFAULT_MAX_HEIGHT = 512;
     private static final WorldType[] VANILLA_WORLD_TYPES = { WorldType.DEFAULT, WorldType.FLAT, WorldType.LARGE_BIOMES,
         WorldType.AMPLIFIED, WorldType.DEFAULT_1_1 };
-    /** Версия формата конфига; 2: voidFog auto/off/on, voidParticleIntensity — множитель; 3: категория generation */
-    public static final int CONFIG_VERSION = 3;
+    /**
+     * Версия формата конфига; 2: voidFog auto/off/on, voidParticleIntensity — множитель; 3: категория generation; 4:
+     * terrainThreads 2
+     */
+    public static final int CONFIG_VERSION = 4;
 
     public enum FogSetting {
         /** Решает мир (без своего выбора — тумана нет) */
@@ -57,14 +60,16 @@ public final class EhConfig {
     public static volatile int maxPreparedChunks = 1024;
     /** G4: первичный небесный свет чанка праймера — чистая функция над секциями */
     public static volatile boolean primerPureLight = true;
-    /** G5: потоков рельефа для генераторов IParallelTerrain; -1 — ядра минус 2, 0 — выключено */
-    public static volatile int terrainThreads = -1;
+    /** G5: потоков рельефа для генераторов IParallelTerrain; -1 — четверть ядер (до 4), 0 — выключено */
+    public static volatile int terrainThreads = 2;
     /** G5: больше готовых колонок в кэше не держим */
     public static volatile int terrainCacheColumns = 256;
     /** G5: каждую N-ю колонку из пула пересчитать последовательно и сравнить; 0 — не проверять */
     public static volatile int terrainVerifyEvery = 0;
     /** G6: предел колонок в графе украшения (рельеф в работе и готовые); при переполнении граф строится заново */
     public static volatile int pipelineColumns = 1024;
+    /** Расширенные миры: чанки по взгляду игрока — впереди генерируются и уходят клиенту первыми */
+    public static volatile boolean viewFirst = true;
     /** Тип мира стенда «корни 2048» в меню создания мира */
     public static volatile boolean benchmarkWorldType = true;
 
@@ -171,6 +176,12 @@ public final class EhConfig {
                 + "switches it off too.");
 
         loadGeneration(c);
+        if (version < 4 && terrainThreads == -1) {
+            // Старое «ядра минус 2» занимало весь процессор: переходим на 2 потока
+            terrainThreads = 2;
+            c.get(CATEGORY_GENERATION, "terrainThreads", 2)
+                .set(2);
+        }
 
         c.get(Configuration.CATEGORY_GENERAL, "configVersion", 1)
             .set(CONFIG_VERSION);
@@ -238,11 +249,12 @@ public final class EhConfig {
         terrainThreads = c.getInt(
             "terrainThreads",
             CATEGORY_GENERATION,
-            -1,
+            2,
             -1,
             64,
             "Worker threads that compute the terrain of generators built on the parallel terrain API ahead of the "
-                + "player: -1 - CPU cores minus 2 (at least 1), 0 - off (terrain is computed on the server thread).");
+                + "player, at the lowest priority: -1 - a quarter of the CPU cores (1 to 4), 0 - off (terrain is computed on the "
+                + "server thread). More threads finish sooner but take CPU from other mods.");
         terrainCacheColumns = c.getInt(
             "terrainCacheColumns",
             CATEGORY_GENERATION,
@@ -266,6 +278,12 @@ public final class EhConfig {
             65536,
             "Generators with parallel decoration: columns held in memory by the decoration pipeline (terrain being "
                 + "decorated and finished columns); when exceeded, the pipeline starts over (same result, more work).");
+        viewFirst = c.getBoolean(
+            "viewFirst",
+            CATEGORY_GENERATION,
+            true,
+            "Extended worlds: new chunks in the direction the player looks (and moves) are generated, lit and sent "
+                + "first, then the sides, then those behind. Off - nearest first, as in vanilla. The world is the same.");
         benchmarkWorldType = c.getBoolean(
             "benchmarkWorldType",
             CATEGORY_GENERATION,

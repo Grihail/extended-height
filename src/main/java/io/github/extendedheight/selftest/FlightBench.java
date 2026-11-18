@@ -5,9 +5,11 @@ import java.io.IOException;
 import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -161,13 +163,91 @@ public final class FlightBench {
     private int lastBuilt;
     private boolean screenshotFrame;
     private long lastRebuild;
-    /** Кадры: {метка, мс, пересборок, мс пересборки} */
+    private long lastCalls;
+    private long[] marksAtMove = new long[4];
+    private long[] cpuAtMove = new long[4];
+
+    /** Время ЦП процесса, нс (-1 — недоступно) */
+    private static long processCpu() {
+        java.lang.management.OperatingSystemMXBean os = java.lang.management.ManagementFactory
+            .getOperatingSystemMXBean();
+        return os instanceof com.sun.management.OperatingSystemMXBean
+            ? ((com.sun.management.OperatingSystemMXBean) os).getProcessCpuTime()
+            : -1;
+    }
+
+    /** Время ЦП главного потока клиента, нс */
+    private static long mainThreadCpu() {
+        return java.lang.management.ManagementFactory.getThreadMXBean()
+            .getCurrentThreadCpuTime();
+    }
+
+    /** Кадры: {метка, мс, пересборок, мс пересборки, дыр, ближайшая дыра, вызовов пересборки} */
     private final List<double[]> frames = new ArrayList<>();
     private final AtomicIntegerArray serverLoads;
     private final AtomicIntegerArray clientLoads;
     private long[][] stagesAtMove;
     private final List<double[]> totalsTicks = new ArrayList<>();
     private boolean done;
+    /** Чанки, вошедшие в дальность и ещё не пришедшие клиенту: ключ → {нс входа, класс направления} */
+    private final Map<Long, double[]> viewPending = new HashMap<>();
+    /** Чанки, уже вошедшие в дальность в этой области */
+    private final Set<Long> viewSeen = new HashSet<>();
+    /** Задержки прихода: {метка, класс, мс, 1 — не пришёл к концу фазы} */
+    private final List<double[]> viewLatency = new ArrayList<>();
+    private int viewTag = -1;
+    private static final String[] VIEW_CLASSES = { "near", "front", "side", "back" };
+    /** Снимки процессорного времени: начало прогрева и начало движения */
+    private long[] cpuAtWarm, cpuAtMoveSnap;
+
+    /** {стена, процесс, потоки пула, поток сервера}, нс */
+    private static long[] cpuSnapshot() {
+        long proc = 0;
+        java.lang.management.OperatingSystemMXBean os = java.lang.management.ManagementFactory
+            .getOperatingSystemMXBean();
+        if (os instanceof com.sun.management.OperatingSystemMXBean) {
+            proc = ((com.sun.management.OperatingSystemMXBean) os).getProcessCpuTime();
+        }
+        java.lang.management.ThreadMXBean tb = java.lang.management.ManagementFactory.getThreadMXBean();
+        long workers = 0, server = 0;
+        for (java.lang.management.ThreadInfo ti : tb.getThreadInfo(tb.getAllThreadIds())) {
+            if (ti == null) {
+                continue;
+            }
+            long t = tb.getThreadCpuTime(ti.getThreadId());
+            if (t < 0) {
+                continue;
+            }
+            if (ti.getThreadName()
+                .startsWith("EH terrain")) {
+                workers += t;
+            } else if ("Server thread".equals(ti.getThreadName())) {
+                server += t;
+            }
+        }
+        return new long[] { System.nanoTime(), proc, workers, server };
+    }
+
+    /** Загрузка процессора за фазу: доля всей машины и ядра процесса, пула, сервера */
+    private void cpuReport(String p, String phase, long[] from, long[] to) {
+        if (from == null || to == null) {
+            return;
+        }
+        double wall = Math.max(1, to[0] - from[0]);
+        int cores = Runtime.getRuntime()
+            .availableProcessors();
+        report.benchLine(
+            String.format(
+                Locale.ROOT,
+                "%scpu_%s machine_pct=%.1f process_cores=%.2f pool_cores=%.2f server_cores=%.2f seconds=%.1f",
+                p,
+                phase,
+                100.0 * (to[1] - from[1]) / wall / cores,
+                (to[1] - from[1]) / wall,
+                (to[2] - from[2]) / wall,
+                (to[3] - from[3]) / wall,
+                wall / 1e9));
+    }
 
     private FlightBench(SelfTest report) {
         this.report = report;
@@ -219,7 +299,10 @@ public final class FlightBench {
             // Осмотр: стоянки в других областях и на других высотах (снимки биомов)
             new Segment(18, "look1", 0, 0, 0, 0.0, -250, segTicks, 0, 0),
             new Segment(19, "look2", 0, 0, 0, 0.0, 250, segTicks, 0, 0),
-            new Segment(20, "look3", 0, 0, 0, 0.0, -700, segTicks, 0, 0) };
+            new Segment(20, "look3", 0, 0, 0, 0.0, -700, segTicks, 0, 0),
+            // Шаг игрока 4,3 б/с и полёт 10,9 б/с днём над ландшафтом: новые чанки впереди
+            new Segment(21, "walk", 1, 0, 0, 4.3, 250, segTicks, -90, 10),
+            new Segment(22, "fly", 1, 0, 0, 10.9, 250, segTicks, -90, 10) };
         for (Segment s : all) {
             // По умолчанию — прежние 10 отрезков; стоянки для снимков только по явному выбору
             if (filter.isEmpty() && s.index < 10 || filter.contains(s.name)) {
@@ -246,6 +329,7 @@ public final class FlightBench {
         Minecraft mc = Minecraft.getMinecraft();
         mc.gameSettings.pauseOnLostFocus = false;
         FlightBench bench = new FlightBench(report);
+        RenderStats.trackHoles = true;
         bench.applyVariants(mc);
         FMLCommonHandler.instance()
             .bus()
@@ -258,6 +342,14 @@ public final class FlightBench {
         String pregen = SelfTest.property("pregen", "");
         if (!pregen.isEmpty()) {
             EhConfig.pregenAhead = Boolean.parseBoolean(pregen);
+        }
+        String threads = SelfTest.property("terrainThreads", "");
+        if (!threads.isEmpty()) {
+            EhConfig.terrainThreads = Integer.parseInt(threads);
+        }
+        String viewFirst = SelfTest.property("viewFirst", "");
+        if (!viewFirst.isEmpty()) {
+            EhConfig.viewFirst = Boolean.parseBoolean(viewFirst);
         }
         String light = SelfTest.property("lightEngine", "");
         if (!light.isEmpty()) {
@@ -282,7 +374,7 @@ public final class FlightBench {
         report.info(
             String.format(
                 Locale.ROOT,
-                "flight: world type %s %d..%d (%d sections), seed %d, view distance %d, pregen %s, light %s, profiler %s",
+                "flight: world type %s %d..%d (%d sections), seed %d, view distance %d, pregen %s, light %s, profiler %s, view first %s, terrain threads %d",
                 worldType == null ? "MISSING" : worldType.getWorldTypeName(),
                 minY,
                 maxY,
@@ -291,7 +383,9 @@ public final class FlightBench {
                 viewDistance,
                 EhConfig.pregenAhead ? "ON" : "off",
                 EhConfig.batchedEmitterLight ? "batched" : "vanilla",
-                MixinPlugin.profileWorldgen() ? "ON" : "off"));
+                MixinPlugin.profileWorldgen() ? "ON" : "off",
+                EhConfig.viewFirst ? "ON" : "off",
+                TerrainPool.configuredThreads()));
         report.info(
             String.format(
                 Locale.ROOT,
@@ -396,6 +490,12 @@ public final class FlightBench {
             if (tag >= 0) {
                 clientLoads.incrementAndGet(tag);
             }
+            // Пришёл чанк из поля зрения: задержка от входа в дальность
+            double[] p = viewPending
+                .remove(ChunkCoordIntPair.chunkXZ2Int(event.getChunk().xPosition, event.getChunk().zPosition));
+            if (p != null) {
+                viewLatency.add(new double[] { viewTag, p[1], (System.nanoTime() - p[0]) / 1e6, 0 });
+            }
         } else {
             loadsThisTick.incrementAndGet();
             serverLoadsTotal.incrementAndGet();
@@ -419,10 +519,14 @@ public final class FlightBench {
         // Счётчик обнуляется раз в секунду вместе с FPS
         int delta = built >= lastBuilt ? built - lastBuilt : built;
         long rebuild = RenderStats.rebuildNanos;
+        long calls = RenderStats.updateCalls;
         // Кадр с записью снимка экрана (PNG на диск) в замер не идёт
         if (lastFrame != 0 && tag >= 0 && !screenshotFrame) {
-            frames.add(new double[] { tag, (now - lastFrame) / 1e6, delta, (rebuild - lastRebuild) / 1e6 });
+            frames.add(
+                new double[] { tag, (now - lastFrame) / 1e6, delta, (rebuild - lastRebuild) / 1e6, RenderStats.holes,
+                    RenderStats.nearestHole, calls - lastCalls });
         }
+        lastCalls = calls;
         screenshotFrame = false;
         lastFrame = now;
         lastBuilt = built;
@@ -447,6 +551,9 @@ public final class FlightBench {
         ticks++;
         stateTicks++;
         try {
+            if ((state == State.WARM || state == State.MOVE) && mc.thePlayer != null && mc.theWorld != null) {
+                trackView(mc);
+            }
             step(mc);
         } catch (Throwable t) {
             ExtendedHeightMod.LOG.error("Flight bench crashed in state {}", state, t);
@@ -475,6 +582,96 @@ public final class FlightBench {
         p.prevPosX = p.lastTickPosX = x;
         p.prevPosY = p.lastTickPosY = y;
         p.prevPosZ = p.lastTickPosZ = z;
+    }
+
+    /** Чанки, вошедшие в дальность прорисовки: время входа и направление относительно взгляда */
+    private void trackView(Minecraft mc) {
+        int tag = phaseTag;
+        if (tag != viewTag) {
+            // Новая фаза: не пришедшие в прошлой — «не пришли»; новая область — учёт заново
+            flushView();
+            if (tag >= 0 && tag % 2 == 0) {
+                viewSeen.clear();
+            }
+            viewTag = tag;
+        }
+        if (tag < 0) {
+            return;
+        }
+        EntityClientPlayerMP p = mc.thePlayer;
+        long now = System.nanoTime();
+        int pcx = MathHelper.floor_double(p.posX) >> 4, pcz = MathHelper.floor_double(p.posZ) >> 4;
+        double yaw = Math.toRadians(p.rotationYaw);
+        double lx = -Math.sin(yaw), lz = Math.cos(yaw);
+        for (int cx = pcx - viewDistance; cx <= pcx + viewDistance; cx++) {
+            for (int cz = pcz - viewDistance; cz <= pcz + viewDistance; cz++) {
+                long key = ChunkCoordIntPair.chunkXZ2Int(cx, cz);
+                if (!viewSeen.add(key) || !mc.theWorld.getChunkProvider()
+                    .provideChunk(cx, cz)
+                    .isEmpty()) {
+                    continue;
+                }
+                double vx = cx * 16 + 8 - p.posX, vz = cz * 16 + 8 - p.posZ;
+                double d = Math.sqrt(vx * vx + vz * vz);
+                double cos = d > 0 ? (vx * lx + vz * lz) / d : 1;
+                // Ближе чанка — «рядом»; впереди до 60°, сзади дальше 120°
+                int cls = d < 16 ? 0 : cos >= 0.5 ? 1 : cos > -0.5 ? 2 : 3;
+                viewPending.put(key, new double[] { now, cls });
+            }
+        }
+    }
+
+    /** Не пришедшие к концу фазы: задержка — до этого момента, с пометкой */
+    private void flushView() {
+        long now = System.nanoTime();
+        for (double[] v : viewPending.values()) {
+            viewLatency.add(new double[] { viewTag, v[1], (now - v[0]) / 1e6, 1 });
+        }
+        viewPending.clear();
+    }
+
+    /** Задержка прихода чанков фазы по направлениям: от входа в дальность до прихода клиенту, мс */
+    private void viewReport(String p, int tag, String phase) {
+        for (int c = 0; c < VIEW_CLASSES.length; c++) {
+            List<Double> arrived = new ArrayList<>();
+            int n = 0, in1 = 0, in3 = 0;
+            for (double[] v : viewLatency) {
+                if ((int) v[0] != tag || (int) v[1] != c) {
+                    continue;
+                }
+                n++;
+                if (v[3] == 0) {
+                    arrived.add(v[2]);
+                    in1 += v[2] <= 1000 ? 1 : 0;
+                    in3 += v[2] <= 3000 ? 1 : 0;
+                }
+            }
+            if (n == 0) {
+                continue;
+            }
+            double[] a = new double[arrived.size()];
+            double sum = 0;
+            for (int i = 0; i < a.length; i++) {
+                a[i] = arrived.get(i);
+                sum += a[i];
+            }
+            Arrays.sort(a);
+            report.benchLine(
+                String.format(
+                    Locale.ROOT,
+                    "%sview_%s_%s n=%d arrived=%d p50=%.0f p90=%.0f max=%.0f mean=%.0f within1s=%.0f%% within3s=%.0f%%",
+                    p,
+                    phase,
+                    VIEW_CLASSES[c],
+                    n,
+                    a.length,
+                    a.length > 0 ? a[a.length / 2] : -1,
+                    a.length > 0 ? a[(int) (a.length * 0.9)] : -1,
+                    a.length > 0 ? a[a.length - 1] : -1,
+                    a.length > 0 ? sum / a.length : -1,
+                    100.0 * in1 / n,
+                    100.0 * in3 / n));
+        }
     }
 
     private void step(Minecraft mc) {
@@ -562,7 +759,8 @@ public final class FlightBench {
                 return;
             case WARM:
                 Segment warm = segments.get(segIndex);
-                if (stateTicks == warmTicks / 2 && warm.speed == 0 && !"hover".equals(warm.name)) {
+                if (stateTicks == warmTicks / 2
+                    && (warm.speed == 0 && !"hover".equals(warm.name) || warm.index >= 21)) {
                     // Камера не в камне: ближайший по высоте воздух вокруг точки старта
                     warm.yShift = airShift(mc.theWorld, warm.startX, warm.startY, warm.startZ);
                     // Полдень: цвет неба и тумана одинаков между прогонами
@@ -577,6 +775,11 @@ public final class FlightBench {
                 }
                 diag(mc, segments.get(segIndex).name + " warm end");
                 stagesAtMove = GenProfiler.snapshot();
+                RenderStats.profileReset();
+                cpuAtMove = new long[] { processCpu(), mainThreadCpu(), System.nanoTime(), RenderStats.deferred };
+                marksAtMove = new long[] { RenderStats.markColumn, RenderStats.markSmall, RenderStats.dirtyColumn,
+                    RenderStats.dirtySmall };
+                cpuAtMoveSnap = cpuSnapshot();
                 moveTick = 0;
                 setState(State.MOVE);
                 phaseTag = segments.get(segIndex).index * 2 + 1;
@@ -601,6 +804,7 @@ public final class FlightBench {
                 if (s.speed == 0 && moveTick % 100 == 90
                     || s.dy != 0 && (moveTick == s.moveTicks / 4 || moveTick == s.moveTicks * 3 / 4)) {
                     // Доп. снимки: стороны на стоянке, четверти вертикали
+                    screenshotFrame = true;
                     ScreenShotHelper.saveScreenshot(
                         mc.mcDataDir,
                         "flight-" + s.name + "-t" + moveTick + ".png",
@@ -633,6 +837,7 @@ public final class FlightBench {
         // Новая область: телепорт клиентского игрока, сервер следует по пакетам движения
         place(mc.thePlayer, s.startX, s.startY, s.startZ, s.yaw, s.pitch);
         phaseTag = s.index * 2;
+        cpuAtWarm = cpuSnapshot();
         setState(State.WARM);
         report.info(
             String.format(
@@ -805,6 +1010,8 @@ public final class FlightBench {
     /** Итоги отрезка: тики, кадры, чанки, стоимость генерации, куча */
     private void endSegment(Minecraft mc, Segment s) {
         int moveTag = s.index * 2 + 1, warmTag = s.index * 2;
+        flushView();
+        viewTag = -1;
         phaseTag = -1;
         long[][] stagesNow = GenProfiler.snapshot();
         List<double[]> moveTicks = ticksOf(moveTag);
@@ -819,6 +1026,34 @@ public final class FlightBench {
         stats(p + "client_frame", framesOf(moveTag));
         overs(p + "client_frames_over", framesOf(moveTag));
         rebuilds(p, moveTag, s.moveTicks / 20.0);
+        holes(p, moveTag);
+        report.benchLine(
+            String.format(
+                Locale.ROOT,
+                "%smarks column=%d small=%d dirty_column=%d dirty_small=%d deferred=%d",
+                p,
+                RenderStats.markColumn - marksAtMove[0],
+                RenderStats.markSmall - marksAtMove[1],
+                RenderStats.dirtyColumn - marksAtMove[2],
+                RenderStats.dirtySmall - marksAtMove[3],
+                RenderStats.deferred - cpuAtMove[3]));
+        long wall = System.nanoTime() - cpuAtMove[2];
+        int nf = Math.max(1, framesOf(moveTag).length);
+        report.benchLine(
+            String.format(
+                Locale.ROOT,
+                "%scpu process_pct_of_all_cores=%.1f process_cores=%.2f main_thread_ms_per_frame=%.3f main_thread_pct=%.1f",
+                p,
+                100.0 * (processCpu() - cpuAtMove[0])
+                    / wall
+                    / Runtime.getRuntime()
+                        .availableProcessors(),
+                (double) (processCpu() - cpuAtMove[0]) / wall,
+                (mainThreadCpu() - cpuAtMove[1]) / 1e6 / nf,
+                100.0 * (mainThreadCpu() - cpuAtMove[1]) / wall));
+        if (RenderStats.FRAME_PROFILE) {
+            report.benchLine(p + "profile " + RenderStats.profileTop(framesOf(moveTag).length, 40));
+        }
         stats(p + "warm_frame", framesOf(warmTag));
         double seconds = s.moveTicks / 20.0;
         int gen = serverLoads.get(moveTag), recv = clientLoads.get(moveTag);
@@ -834,6 +1069,11 @@ public final class FlightBench {
                 seconds,
                 serverLoads.get(warmTag),
                 clientLoads.get(warmTag)));
+        long[] cpuEnd = cpuSnapshot();
+        cpuReport(p, "warm", cpuAtWarm, cpuAtMoveSnap);
+        cpuReport(p, "move", cpuAtMoveSnap, cpuEnd);
+        viewReport(p, warmTag, "warm");
+        viewReport(p, moveTag, "move");
         if (MixinPlugin.profileWorldgen() && stagesAtMove != null) {
             genCost(p, stagesAtMove, stagesNow, seconds);
         }
@@ -977,6 +1217,51 @@ public final class FlightBench {
             }
         }
         return true;
+    }
+
+    /** Дыры в кадре: видимые непустые секции без геометрии; ожидание по закону Литтла */
+    private void holes(String p, int tag) {
+        List<Double> counts = new ArrayList<>();
+        double sum = 0, near = 0, time = 0, calls = 0;
+        int withHoles = 0, nearCount = 0, near32 = 0;
+        for (double[] f : frames) {
+            if ((int) f[0] != tag) {
+                continue;
+            }
+            counts.add(f[4]);
+            sum += f[4] * f[1];
+            time += f[1];
+            calls += f[6];
+            if (f[4] > 0) {
+                withHoles++;
+                near += f[5];
+                nearCount++;
+                if (f[5] < 32) {
+                    near32++;
+                }
+            }
+        }
+        if (counts.isEmpty()) {
+            return;
+        }
+        double[] v = new double[counts.size()];
+        for (int i = 0; i < v.length; i++) {
+            v[i] = counts.get(i);
+        }
+        Arrays.sort(v);
+        report.benchLine(
+            String.format(
+                Locale.ROOT,
+                "%sholes mean=%.1f p50=%.0f p90=%.0f max=%.0f frames_with=%.1f%% near32_frames=%.1f%% nearest_mean=%.1f update_calls_per_frame=%.2f",
+                p,
+                sum / Math.max(1e-9, time),
+                v[v.length / 2],
+                v[(int) (v.length * 0.9)],
+                v[v.length - 1],
+                100.0 * withHoles / v.length,
+                100.0 * near32 / v.length,
+                nearCount > 0 ? near / nearCount : -1,
+                calls / v.length));
     }
 
     /** Пересборки рендер-чанков: в секунду и наибольшее число за кадр */

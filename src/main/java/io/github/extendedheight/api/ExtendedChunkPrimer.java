@@ -209,10 +209,21 @@ public final class ExtendedChunkPrimer {
 
         private final int index;
         private final int sy;
+        /** Последний записанный блок и его id: реестр не спрашиваем на каждый вызов */
+        private Block lastBlock;
+        private int lastId;
 
         Writer(int index, int sy) {
             this.index = index;
             this.sy = sy;
+        }
+
+        private int idOf(Block block) {
+            if (block != lastBlock) {
+                lastId = Block.getIdFromBlock(block);
+                lastBlock = block;
+            }
+            return lastId;
         }
 
         @Override
@@ -238,7 +249,7 @@ public final class ExtendedChunkPrimer {
         public void set(int x, int y, int z, Block block, int meta) {
             ExtendedBlockStorage ebs = target(block);
             if (ebs != null) {
-                put(ebs, x, y, z, Block.getIdFromBlock(block), meta);
+                put(ebs, x, y, z, idOf(block), meta);
             }
         }
 
@@ -287,7 +298,7 @@ public final class ExtendedChunkPrimer {
             if (ebs == null) {
                 return;
             }
-            int id = Block.getIdFromBlock(block);
+            int id = idOf(block);
             Arrays.fill(ebs.getBlockLSBArray(), from, to, (byte) id);
             NibbleArray msb = ebs.getBlockMSBArray();
             if (id > 255 && msb == null) {
@@ -308,9 +319,20 @@ public final class ExtendedChunkPrimer {
             if (ebs == null) {
                 return;
             }
-            int id = Block.getIdFromBlock(block);
+            int id = idOf(block);
+            if (id > 255 || ebs.getBlockMSBArray() != null) {
+                for (int y = y0; y <= y1; y++) {
+                    put(ebs, x, y, z, id, meta);
+                }
+                return;
+            }
+            // Частый случай: прямо в массивы, без вызова на блок
+            byte[] lsb = ebs.getBlockLSBArray(), md = ebs.getMetadataArray().data;
+            int m = meta & 15, shift = (x & 1) << 2, keep = 0xF0 >> shift;
             for (int y = y0; y <= y1; y++) {
-                put(ebs, x, y, z, id, meta);
+                int i = y << 8 | z << 4 | x;
+                lsb[i] = (byte) id;
+                md[i >> 1] = (byte) (md[i >> 1] & keep | m << shift);
             }
         }
 

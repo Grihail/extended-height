@@ -6,6 +6,7 @@ import net.minecraft.client.renderer.RenderGlobal;
 import net.minecraft.entity.EntityLivingBase;
 
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GLContext;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
@@ -77,6 +78,24 @@ public abstract class MixinRenderGlobalSky {
     private void eh$skyDown(float partialTicks, CallbackInfo ci) {
         if (!Float.isNaN(eh$skyFogEnd)) {
             GL11.glFogf(GL11.GL_FOG_END, SkyFog.fogEnd(eh$skyFogEnd, SkyFog.down()));
+        }
+    }
+
+    /** Облака целиком дальше конца тумана по высоте не рисуются (их сборка — заметная часть кадра) */
+    @Inject(method = "renderClouds", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    private void eh$skipFarClouds(float partialTicks, CallbackInfo ci) {
+        EntityLivingBase view = mc.renderViewEntity;
+        if (theWorld == null || view == null || RenderStats.VANILLA_SKY || !ExtendedHeight.isExtended(theWorld)) {
+            return;
+        }
+        double eye = view.lastTickPosY + (view.posY - view.lastTickPosY) * partialTicks;
+        double bottom = theWorld.provider.getCloudHeight(), top = bottom + 4;
+        double dy = eye < bottom ? bottom - eye : (eye > top ? eye - top : 0);
+        float far = RenderDistanceLimit.clamp(true, mc.gameSettings.renderDistanceChunks) * 16.0F;
+        // Туман по глубине (без NV) у краёв кадра слабее: запас вдвое
+        float limit = GLContext.getCapabilities().GL_NV_fog_distance ? far + 8 : far * 2;
+        if (dy > limit) {
+            ci.cancel();
         }
     }
 }

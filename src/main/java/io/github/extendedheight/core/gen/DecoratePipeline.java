@@ -88,15 +88,21 @@ public final class DecoratePipeline {
         return e != null ? e : Runnable::run;
     }
 
-    /** Нехватка памяти: отпустить всё дальше дальности + 2 от игроков (не чаще чистки) */
+    /** Нехватка памяти: отпустить всё дальше дальности + 3 от игроков (не чаще чистки) */
     private static void squeeze(Graph g) {
         long now = System.nanoTime();
         if (now - g.lastTrim > TRIM_NANOS) {
             g.lastTrim = now;
             squeezes.incrementAndGet();
-            g.trim(keepRadius() - EhConfig.pregenRadius - 6);
+            // Дальность + 3: рельеф для света следующего кольца остаётся, иначе нужен отдельный граф на 25 колонок
+            g.trim(keepRadius() - EhConfig.pregenRadius - 5);
         }
     }
+
+    /** Больше колонок общий отдельный граф не держит: дальше начинается новый */
+    private static final int REBUILD_COLUMNS = 128;
+    /** Генерация заранее ждёт, пока в очереди пула больше стольких задач на поток */
+    private static final int QUEUE_PER_THREAD = 24;
 
     /** Чистка не чаще: она обходит весь граф */
     private static final long TRIM_NANOS = 250_000_000L;
@@ -119,6 +125,10 @@ public final class DecoratePipeline {
         if (GenBudget.pressure()) {
             // Память на исходе: заранее не ставим, держим только ближайшее к игрокам
             squeeze(g);
+            return;
+        }
+        if (!GenBudget.uncapped && TerrainPool.queueSize() > QUEUE_PER_THREAD * TerrainPool.configuredThreads()) {
+            // Пул не успевает: заранее не копим, иначе нужная сейчас колонка ждёт за горой задач
             return;
         }
         int budget = GenBudget.pipeline(g.range);
@@ -208,23 +218,50 @@ public final class DecoratePipeline {
         int view = server == null || server.getConfigurationManager() == null ? 8
             : server.getConfigurationManager()
                 .getViewDistance();
-        int[] focus = new int[world.playerEntities.size() * 2];
-        for (int i = 0; i < world.playerEntities.size(); i++) {
+        int n = world.playerEntities.size();
+        int[] focus = new int[n * 2];
+        double[] look = new double[n * 4];
+        for (int i = 0; i < n; i++) {
             EntityPlayer p = (EntityPlayer) world.playerEntities.get(i);
             focus[2 * i] = MathHelper.floor_double(p.posX) >> 4;
             focus[2 * i + 1] = MathHelper.floor_double(p.posZ) >> 4;
+            double[] d = ViewOrder.direction(p);
+            look[4 * i] = p.posX;
+            look[4 * i + 1] = p.posZ;
+            look[4 * i + 2] = d[0];
+            look[4 * i + 3] = d[1];
         }
         TerrainPool.setFocus(focus);
-        for (int r = 0; r <= view; r++) {
-            for (int i = 0; i + 1 < focus.length; i += 2) {
-                for (int x = -r; x <= r; x++) {
-                    for (int z = -r; z <= r; z++) {
-                        if (Math.max(Math.abs(x), Math.abs(z)) == r) {
-                            g.prefetch(focus[i] + x, focus[i + 1] + z);
+        TerrainPool.setView(look);
+        if (!EhConfig.viewFirst) {
+            for (int r = 0; r <= view; r++) {
+                for (int i = 0; i + 1 < focus.length; i += 2) {
+                    for (int x = -r; x <= r; x++) {
+                        for (int z = -r; z <= r; z++) {
+                            if (Math.max(Math.abs(x), Math.abs(z)) == r) {
+                                g.prefetch(focus[i] + x, focus[i + 1] + z);
+                            }
                         }
                     }
                 }
             }
+            return;
+        }
+        // По взгляду: впереди первыми, затем бока, затем позади
+        List<double[]> all = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            for (int x = focus[2 * i] - view; x <= focus[2 * i] + view; x++) {
+                for (int z = focus[2 * i + 1] - view; z <= focus[2 * i + 1] + view; z++) {
+                    all.add(
+                        new double[] {
+                            ViewOrder.score(look[4 * i], look[4 * i + 1], look[4 * i + 2], look[4 * i + 3], x, z), x,
+                            z });
+                }
+            }
+        }
+        all.sort((a, b) -> Double.compare(a[0], b[0]));
+        for (double[] c : all) {
+            g.prefetch((int) c[1], (int) c[2]);
         }
     }
 
@@ -380,7 +417,8 @@ public final class DecoratePipeline {
         final ExtendedChunkPrimer primer;
         final Map<Long, NBTTagCompound> tiles = new LinkedHashMap<>();
         final List<NBTTagCompound> entities = new ArrayList<>();
-        private int[] heights, emitters;
+        private int[] heights;
+        private ColumnLight.Scan scan;
 
         Col(ExtendedChunkPrimer primer) {
             this.primer = primer;
@@ -400,12 +438,21 @@ public final class DecoratePipeline {
             return heights;
         }
 
-        @Override
-        public synchronized int[] emitters() {
-            if (emitters == null) {
-                emitters = ColumnLight.emitters(sections());
+        private synchronized ColumnLight.Scan scan() {
+            if (scan == null) {
+                scan = ColumnLight.scan(sections());
             }
-            return emitters;
+            return scan;
+        }
+
+        @Override
+        public int[] emitters() {
+            return scan().emitters;
+        }
+
+        @Override
+        public int[] counts() {
+            return scan().counts;
         }
     }
 
@@ -428,6 +475,8 @@ public final class DecoratePipeline {
         final Map<Long, CompletableFuture<Ready>> carried = new HashMap<>();
         /** Прошлый граф: работает на carried, отменяется при следующем сбросе */
         private Graph previous;
+        /** Отдельный граф для колонок у отпущенного рельефа (результат тот же, что у общего) */
+        private Graph rebuild;
         volatile boolean cancelled;
 
         Graph(long seed, HeightRange range, boolean sky, IParallelDecorator gen, Executor ex) {
@@ -466,6 +515,9 @@ public final class DecoratePipeline {
             cancelled = true;
             if (previous != null) {
                 previous.cancel();
+            }
+            if (rebuild != null) {
+                rebuild.cancel();
             }
         }
 
@@ -537,10 +589,19 @@ public final class DecoratePipeline {
             } catch (NeedsIsolated e) {
                 // Окрестность задевает отпущенный рельеф: тот же результат отдельным графом в пуле
                 isolatedGraphs.incrementAndGet();
-                f = new Graph(seed, range, sky, gen, ex).l(cx, cz);
+                f = rebuild().l(cx, cz);
             }
             l.put(k, f);
             return f;
+        }
+
+        /** Один отдельный граф на все такие колонки: соседние делят рельеф и окна, а не считают по 25 колонок */
+        private Graph rebuild() {
+            if (rebuild == null || rebuild.size() > REBUILD_COLUMNS) {
+                // Переполнен: новый; задачи старого держат свои колонки сами
+                rebuild = new Graph(seed, range, sky, gen, ex);
+            }
+            return rebuild;
         }
 
         /** Заранее: колонку, задевающую отпущенный рельеф, не ставим (отдельный граф — 25 колонок памяти) */
@@ -759,14 +820,16 @@ public final class DecoratePipeline {
 
         private final long seed;
         private final HeightRange range;
-        private final int wx, wz, x0, z0;
+        private final int wx, wz, x0, z0, minSection;
         private final Col[] cols;
+        private final Block[] blocks = BlockTables.get().blocks;
         private int sy, y0;
         private Random random;
 
         Region(long seed, HeightRange range, int wx, int wz, Col[] cols) {
             this.seed = seed;
             this.range = range;
+            this.minSection = range.minSection();
             this.wx = wx;
             this.wz = wz;
             this.x0 = wx << 4;
@@ -847,8 +910,14 @@ public final class DecoratePipeline {
             if (!contains(x, y, z)) {
                 return Blocks.air;
             }
-            return col(x, z).primer.section(y >> 4)
-                .get(x & 15, y & 15, z & 15);
+            // Прямо из массивов секции и таблицы id: без писателя и реестра блоков
+            ExtendedBlockStorage ebs = col(x, z).primer.rawSections()[(y >> 4) - minSection];
+            return ebs == null ? Blocks.air : blocks[BlockTables.id(ebs, (y & 15) << 8 | (z & 15) << 4 | (x & 15))];
+        }
+
+        @Override
+        public boolean isAir(int x, int y, int z) {
+            return getBlock(x, y, z) == Blocks.air;
         }
 
         @Override
@@ -856,8 +925,8 @@ public final class DecoratePipeline {
             if (!contains(x, y, z)) {
                 return 0;
             }
-            return col(x, z).primer.section(y >> 4)
-                .getMeta(x & 15, y & 15, z & 15);
+            ExtendedBlockStorage ebs = col(x, z).primer.rawSections()[(y >> 4) - minSection];
+            return ebs == null ? 0 : ebs.getExtBlockMetadata(x & 15, y & 15, z & 15);
         }
 
         @Override
