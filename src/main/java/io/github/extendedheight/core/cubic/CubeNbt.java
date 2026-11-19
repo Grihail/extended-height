@@ -134,6 +134,9 @@ public final class CubeNbt {
         if (col.tileCubes.length > 0) {
             tag.setIntArray("TileCubes", col.tileCubes.clone());
         }
+        if (col.generated.length > 0) {
+            tag.setIntArray("Gen", col.generated.clone());
+        }
         if (col.level != null) {
             tag.setTag("Level", col.level.copy());
         }
@@ -164,6 +167,7 @@ public final class CubeNbt {
             col.pending = tag.getCompoundTag("Pending");
         }
         col.tileCubes = tag.getIntArray("TileCubes");
+        col.generated = tag.getIntArray("Gen");
         if (tag.hasKey("Level", 10)) {
             col.level = tag.getCompoundTag("Level");
         }

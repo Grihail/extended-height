@@ -47,6 +47,31 @@ public final class BlockTables {
         current = null;
     }
 
+    /** Кубический конвейер (C3): блок по id без реестра */
+    public static Block[] blocksById() {
+        return get().blocks;
+    }
+
+    /** Кубический конвейер: id блока хранилища по индексу y << 8 | z << 4 | x */
+    public static int blockId(ExtendedBlockStorage ebs, int i) {
+        return id(ebs, i);
+    }
+
+    /** Свет кубов (C4): действующая непрозрачность по id, 1…15 (только чтение) */
+    public static byte[] effTable() {
+        return get().eff;
+    }
+
+    /** Свет кубов: сырая непрозрачность по id (только чтение) */
+    public static int[] opacityTable() {
+        return get().opacity;
+    }
+
+    /** Свет кубов: свечение по id (только чтение) */
+    public static int[] emissionTable() {
+        return get().emission;
+    }
+
     /** id блока секции по индексу y << 8 | z << 4 | x */
     static int id(ExtendedBlockStorage ebs, int i) {
         int id = ebs.getBlockLSBArray()[i] & 255;

@@ -1,12 +1,15 @@
 package io.github.extendedheight.mixins.early.cubic;
 
 import net.minecraft.entity.Entity;
+import net.minecraft.world.EnumSkyBlock;
 import net.minecraft.world.World;
 
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import com.llamalad7.mixinextras.sugar.Local;
 
@@ -44,6 +47,16 @@ public abstract class MixinWorldCubic {
         @Local(argsOnly = true, ordinal = 4) int maxY) {
         Object cubic = ((ICubicWorld) self).eh$cubic();
         return cubic == null ? chunkExists(cx, cz) : CubicHooks.cubesLoaded(cubic, cx, cz, minY, maxY);
+    }
+
+    /** C4: ванильный пересвет клетки в кубическом мире не работает — проверка по правилу, пересвет — кубами */
+    @Inject(method = "updateLightByType", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    private void eh$cubeLight(EnumSkyBlock type, int x, int y, int z, CallbackInfoReturnable<Boolean> cir) {
+        Object cubic = ((ICubicWorld) this).eh$cubic();
+        if (cubic != null) {
+            CubicHooks.checkLight(cubic, type, x, y, z);
+            cir.setReturnValue(true);
+        }
     }
 
     /** Ваниль проверяет чанки ±32 на y = 0; в кубическом мире — кубы ±1 вокруг сущности */

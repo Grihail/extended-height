@@ -208,6 +208,26 @@ public final class TerrainPool {
         return executor();
     }
 
+    /** Кубический конвейер (C3): поставить задачу с приоритетом (меньше — раньше); false — пул выключен */
+    public static boolean submit(Runnable r, int priority) {
+        ThreadPoolExecutor e = executor();
+        if (e == null) {
+            return false;
+        }
+        e.execute(new Task(r, Math.max(0, priority)));
+        return true;
+    }
+
+    /** Кубический конвейер: пул включён */
+    public static boolean enabled() {
+        return executor() != null;
+    }
+
+    /** Кубический конвейер: стресс-задержка рабочего потока */
+    public static void stressPoint() {
+        stress();
+    }
+
     /** Задач в очереди пула (для стенда); 0 — пула нет */
     public static int queueSize() {
         ThreadPoolExecutor e = executor;

@@ -174,7 +174,7 @@ public abstract class MixinChunk implements IExtendedHeightChunk, ICubicChunk {
         eh$newSectionAboveHeightMap = false;
         if (eh$cubic != null) {
             // Куб с диска, хранилище для не-воздуха заранее; несгенерированный куб — отброс
-            if (!CubicHooks.prepareSetBlock(eh$cubic, y, block)) {
+            if (!CubicHooks.prepareSetBlock(eh$cubic, x, y, z, block)) {
                 cir.setReturnValue(false);
             }
             return;
@@ -191,6 +191,14 @@ public abstract class MixinChunk implements IExtendedHeightChunk, ICubicChunk {
         if (storageArrays[index] == null && block != Blocks.air) {
             storageArrays[index] = new ExtendedBlockStorage(y >> 4 << 4, !worldObj.provider.hasNoSky);
             eh$newSectionAboveHeightMap = y >= heightMap[z << 4 | x];
+        }
+    }
+
+    /** Кубический мир: после записи блока — свет по клетке (маски, верх неба, пересвет кубов) */
+    @Inject(method = "func_150807_a", at = @At("RETURN"), require = 1)
+    private void eh$afterSetBlock(int x, int y, int z, Block block, int meta, CallbackInfoReturnable<Boolean> cir) {
+        if (eh$cubic != null) {
+            CubicHooks.afterSetBlock(eh$cubic, x, y, z);
         }
     }
 

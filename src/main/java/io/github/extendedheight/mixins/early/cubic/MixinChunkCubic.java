@@ -7,6 +7,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import io.github.extendedheight.core.ICubicChunk;
 import io.github.extendedheight.core.cubic.CubicHooks;
@@ -15,7 +16,7 @@ import io.github.extendedheight.core.cubic.CubicHooks;
 @Mixin(Chunk.class)
 public abstract class MixinChunkCubic {
 
-    /** Чужой populate окна — этап C3; сейчас колонка его не проходит */
+    /** Чужой populate окна идёт из тика кубов (C3), а не из колонки */
     @Inject(method = "populateChunk", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void eh$noPopulate(IChunkProvider a, IChunkProvider b, int x, int z, CallbackInfo ci) {
         if (((ICubicChunk) this).eh$cubic() != null) {
@@ -23,11 +24,32 @@ public abstract class MixinChunkCubic {
         }
     }
 
-    /** Пересвет неба по столбцу колонки — этап C4 */
+    /** Пересвет неба по столбцу колонки: в кубическом мире его делает CubicLight по кубам (C4) */
     @Inject(method = "propagateSkylightOcclusion", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void eh$noSkylightOcclusion(int x, int z, CallbackInfo ci) {
         if (((ICubicChunk) this).eh$cubic() != null) {
             ci.cancel();
+        }
+    }
+
+    /** C4: небо — по верху столбика кубического мира (индекс и подсказка), а не по окну heightMap 0…256 */
+    @Inject(method = "canBlockSeeTheSky", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    private void eh$canSeeSky(int x, int y, int z, CallbackInfoReturnable<Boolean> cir) {
+        Object cubic = ((ICubicChunk) this).eh$cubic();
+        if (cubic != null) {
+            cir.setReturnValue(CubicHooks.canSeeSky(cubic, x, y, z));
+        }
+    }
+
+    /** C4: свет клетки куба без хранилища — небо по верху столбика (ваниль считает такую клетку небом) */
+    @Inject(method = "getBlockLightValue", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    private void eh$blockLightValue(int x, int y, int z, int subtracted, CallbackInfoReturnable<Integer> cir) {
+        Object cubic = ((ICubicChunk) this).eh$cubic();
+        if (cubic != null) {
+            int v = CubicHooks.blockLightValue(cubic, x, y, z, subtracted);
+            if (v >= 0) {
+                cir.setReturnValue(v);
+            }
         }
     }
 

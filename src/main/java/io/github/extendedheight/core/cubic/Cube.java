@@ -45,6 +45,17 @@ public final class Cube {
     public final List<Entity> entityList = new ArrayList<>(0);
     /** Блоки менялись: маски столбиков пересчитать перед записью */
     public boolean masksStale;
+    /** C4: светящиеся клетки (пары индекс, свечение); null — не считались */
+    public int[] lightEmitters;
+    /** C4: соседи 3×3×3, которых не было при расчёте света (бит — номер в области) */
+    public int lightMissing;
+    /** C4: куб в очереди пересвета */
+    public boolean lightQueued;
+    /** C4: пересвет ждёт соседей, которые ещё в конвейере; сколько раз уже ждал */
+    public boolean lightWaiting;
+    public int lightDefers;
+    /** C4: пересвет по правке блока — без ожидания */
+    public boolean lightUrgent;
 
     public Cube(int cx, int cy, int cz) {
         this.cx = cx;

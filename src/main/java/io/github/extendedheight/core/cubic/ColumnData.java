@@ -14,8 +14,10 @@ public final class ColumnData {
     /** Окно 0…255 прошло чужой populate */
     public boolean populated;
     public SurfaceIndex surface = new SurfaceIndex();
-    /** Долги света: сырой NBT до C4 */
+    /** Долги света (Debt — пары cy) и прочие ключи */
     public NBTTagCompound pending;
+    /** C4: сгенерированные кубы колонки — пары cy от, до */
+    public int[] generated = new int[0];
     /** cy кубов с тайлами */
     public int[] tileCubes = new int[0];
     /** Ванильная форма Level для чужих модов (ChunkDataEvent) */

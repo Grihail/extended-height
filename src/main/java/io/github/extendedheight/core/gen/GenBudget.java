@@ -80,6 +80,13 @@ public final class GenBudget {
         return Math.max(columns(EhConfig.maxPreparedChunks, range) / 4, side * side);
     }
 
+    /** Кубы (C3): предел конвейера в кубах — доля кучи по 10 КБ на куб, не меньше min */
+    public static int cubes(int min) {
+        long cap = (long) (Runtime.getRuntime()
+            .maxMemory() * HEAP_SHARE) / SECTION_BYTES;
+        return (int) Math.max(min, Math.min(Integer.MAX_VALUE, cap));
+    }
+
     /** Предел конвейера: не меньше рабочего набора очереди (свет n колонок держит рельеф (√n + 4)²) */
     public static int pipeline(HeightRange range) {
         if (uncapped) {

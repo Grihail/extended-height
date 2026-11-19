@@ -4,6 +4,7 @@ import java.util.List;
 
 import net.minecraft.block.Block;
 import net.minecraft.entity.Entity;
+import net.minecraft.world.EnumSkyBlock;
 import net.minecraft.world.World;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
@@ -86,14 +87,47 @@ public final class CubicHooks {
         return c == null ? null : c.storage();
     }
 
-    public static boolean prepareSetBlock(Object col, int y, Block block) {
+    public static boolean prepareSetBlock(Object col, int x, int y, int z, Block block) {
         CubicColumn c = (CubicColumn) col;
-        return c.world.prepareSetBlock(c, y, block);
+        return c.world.prepareSetBlock(c, x, y, z, block);
+    }
+
+    /** После func_150807_a колонки: свет по изменённой клетке */
+    public static void afterSetBlock(Object col, int x, int y, int z) {
+        CubicColumn c = (CubicColumn) col;
+        c.world.afterSetBlock(c, x, y, z);
     }
 
     public static boolean prepareLight(Object col, int y) {
         CubicColumn c = (CubicColumn) col;
         return c.world.prepareLight(c, y);
+    }
+
+    /** canBlockSeeTheSky колонки: по верху столбика кубического мира, а не по окну heightMap */
+    public static boolean canSeeSky(Object col, int x, int y, int z) {
+        CubicColumn c = (CubicColumn) col;
+        return c.world.light.isSky(c, x, y, z);
+    }
+
+    /** getBlockLightValue колонки для куба без хранилища: небо по верху столбика; -1 — ванильный путь */
+    public static int blockLightValue(Object col, int x, int y, int z, int subtracted) {
+        CubicColumn c = (CubicColumn) col;
+        Cube cube = c.get(y >> 4);
+        if (cube != null && cube.storage() != null) {
+            return -1;
+        }
+        if (!c.world.hasSky || !c.world.light.isSky(c, x, y, z)) {
+            return 0;
+        }
+        return Math.max(0, 15 - subtracted);
+    }
+
+    /** World.updateLightByType в кубическом мире: только проверка клетки по правилу, пересвет — кубами */
+    public static void checkLight(Object cw, EnumSkyBlock type, int x, int y, int z) {
+        CubicWorld w = (CubicWorld) cw;
+        if (w.isValidCubeY(y >> 4)) {
+            w.light.check(type, x, y, z);
+        }
     }
 
     // ---- сущности ----

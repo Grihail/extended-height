@@ -136,6 +136,12 @@ public final class SurfaceIndex {
         return topNonAir[(z << 4) | x];
     }
 
+    /** Маска непрозрачных столбиков куба cy (только чтение) или null — куба нет в индексе */
+    public long[] opaqueAt(int cy) {
+        int i = find(cy);
+        return i < 0 ? null : runs.get(i).opaque;
+    }
+
     /** Ближайший непрозрачный куб в столбике ниже cy или NONE */
     public int nextBelow(int x, int z, int cy) {
         int bit = (z << 4) | x;

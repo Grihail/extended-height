@@ -17,8 +17,19 @@ public final class CubicColumn {
     public final int cz;
     final CubeTable cubes = new CubeTable();
     public SurfaceIndex surface = new SurfaceIndex();
-    /** Долги света: сырой NBT до C4 */
+    /** Прочие ключи записи Pending (долги света пишутся отдельно) */
     public NBTTagCompound pending;
+    /** C4: сгенерированные кубы колонки (cy), в том числе выгруженные */
+    public IntervalSet generated = new IntervalSet();
+    /** C4: долги света — сгенерированные кубы, которые надо пересветить при загрузке */
+    public IntervalSet lightDebts = new IntervalSet();
+    /** C4: верх неба по столбикам в кубах (индекс и несгенерированная земля); null — не считан */
+    int[] skyTop;
+    /** C4: точный верх непрозрачного по столбикам (y), годен при topValid */
+    final int[] topY = new int[256];
+    boolean topValid;
+    /** C4: куб подсказки поверхности по столбикам (NONE — нет); null — не считан */
+    int[] hintCubes;
     /** cy кубов с тайлами (для тикетов, C6) */
     public int[] tileCubes = new int[0];
     /** Корень ChunkDataEvent с Level для чужих модов */
@@ -59,11 +70,13 @@ public final class CubicColumn {
 
     void put(Cube cube) {
         cubes.put(cube);
+        topValid = false;
         updateWindow(cube.cy);
     }
 
     void remove(Cube cube) {
         cubes.remove(cube.cy);
+        topValid = false;
         if (last == cube) {
             last = null;
         }
@@ -84,6 +97,8 @@ public final class CubicColumn {
     ExtendedBlockStorage storageForWrite(Cube cube) {
         if (cube.storage() == null) {
             cube.storageForWrite(world.hasSky);
+            // Свет нового хранилища — как у куба без него: небо 15 выше верха, иначе 0
+            world.light.fillDefault(this, cube);
             updateWindow(cube.cy);
         }
         return cube.storage();

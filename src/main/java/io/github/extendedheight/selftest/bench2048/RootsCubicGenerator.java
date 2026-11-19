@@ -2,8 +2,11 @@ package io.github.extendedheight.selftest.bench2048;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Random;
 
+import net.minecraft.block.Block;
 import net.minecraft.entity.EnumCreatureType;
+import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.util.IProgressUpdate;
 import net.minecraft.world.ChunkPosition;
 import net.minecraft.world.World;
@@ -11,12 +14,15 @@ import net.minecraft.world.biome.BiomeGenBase;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.IChunkProvider;
 
+import io.github.extendedheight.api.HeightRange;
 import io.github.extendedheight.api.gen.CubeContext;
 import io.github.extendedheight.api.gen.CubeHint;
+import io.github.extendedheight.api.gen.CubeRegion;
 import io.github.extendedheight.api.gen.CubicColumnContext;
+import io.github.extendedheight.api.gen.DecorationRegion;
 import io.github.extendedheight.api.gen.ICubicGenerator;
 
-/** Мир «корни∞» (4264): рельеф «корней» по кубам, без пределов вниз; выше y = 1024 — воздух; только рельеф (C2) */
+/** Мир «корни∞» (4264): рельеф и украшение «корней» по кубам, без пределов вниз; выше y = 1024 — воздух */
 public class RootsCubicGenerator implements IChunkProvider, ICubicGenerator {
 
     /** Первый пустой куб сверху: y = 1024 */
@@ -44,6 +50,11 @@ public class RootsCubicGenerator implements IChunkProvider, ICubicGenerator {
                 }
             }
         }
+        // Выше 1024 пусто: кубы там не генерируются, небо над несгенерированным — с 1023
+        ctx.setEmptyAbove(TOP_CUBE_EXCL << 4);
+        for (int i = 0; i < 256; i++) {
+            ctx.setSurfaceHint(i & 15, i >> 4, (TOP_CUBE_EXCL << 4) - 1);
+        }
     }
 
     @Override
@@ -55,6 +66,92 @@ public class RootsCubicGenerator implements IChunkProvider, ICubicGenerator {
     public void generateCube(CubeContext ctx) {
         if (ctx.cy() < TOP_CUBE_EXCL) {
             terrain.fillSection(ctx.cx(), ctx.cy(), ctx.cz(), ctx.writer());
+        }
+    }
+
+    /** Украшение «корней» окнами 2×2×2 куба: тот же RootsDecorator через переходник окна */
+    @Override
+    public void decorate(CubeRegion region) {
+        RootsDecorator.decorate(new Window(region));
+    }
+
+    /** Окно кубов как окно секций: у кубического мира нет диапазона высот */
+    private static final class Window implements DecorationRegion {
+
+        private final CubeRegion r;
+
+        Window(CubeRegion r) {
+            this.r = r;
+        }
+
+        @Override
+        public long seed() {
+            return r.seed();
+        }
+
+        @Override
+        public int cx() {
+            return r.cx();
+        }
+
+        @Override
+        public int sy() {
+            return r.cy();
+        }
+
+        @Override
+        public int cz() {
+            return r.cz();
+        }
+
+        @Override
+        public HeightRange range() {
+            throw new UnsupportedOperationException("a cubic world has no height range");
+        }
+
+        @Override
+        public Random random() {
+            return r.random();
+        }
+
+        @Override
+        public boolean contains(int x, int y, int z) {
+            return r.contains(x, y, z);
+        }
+
+        @Override
+        public Block getBlock(int x, int y, int z) {
+            return r.getBlock(x, y, z);
+        }
+
+        @Override
+        public int getMeta(int x, int y, int z) {
+            return r.getMeta(x, y, z);
+        }
+
+        @Override
+        public boolean isAir(int x, int y, int z) {
+            return r.isAir(x, y, z);
+        }
+
+        @Override
+        public boolean setBlock(int x, int y, int z, Block block, int meta) {
+            return r.setBlock(x, y, z, block, meta);
+        }
+
+        @Override
+        public BiomeGenBase getBiome(int x, int z) {
+            return r.getBiome(x, z);
+        }
+
+        @Override
+        public boolean addTileEntity(NBTTagCompound tag) {
+            return r.addTileEntity(tag);
+        }
+
+        @Override
+        public boolean spawnEntity(NBTTagCompound tag) {
+            return r.spawnEntity(tag);
         }
     }
 
