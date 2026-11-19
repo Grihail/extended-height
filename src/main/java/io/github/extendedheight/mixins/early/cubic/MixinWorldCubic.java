@@ -1,5 +1,6 @@
 package io.github.extendedheight.mixins.early.cubic;
 
+import net.minecraft.block.Block;
 import net.minecraft.entity.Entity;
 import net.minecraft.world.EnumSkyBlock;
 import net.minecraft.world.World;
@@ -49,13 +50,46 @@ public abstract class MixinWorldCubic {
         return cubic == null ? chunkExists(cx, cz) : CubicHooks.cubesLoaded(cubic, cx, cz, minY, maxY);
     }
 
-    /** C4: ванильный пересвет клетки в кубическом мире не работает — проверка по правилу, пересвет — кубами */
+    /** C4: ванильный пересвет клетки на сервере не работает — проверка по правилу; клиент (C5) — ванильный путь */
     @Inject(method = "updateLightByType", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void eh$cubeLight(EnumSkyBlock type, int x, int y, int z, CallbackInfoReturnable<Boolean> cir) {
         Object cubic = ((ICubicWorld) this).eh$cubic();
-        if (cubic != null) {
-            CubicHooks.checkLight(cubic, type, x, y, z);
+        if (cubic != null && CubicHooks.checkLight(cubic, type, x, y, z)) {
             cir.setReturnValue(true);
+        }
+    }
+
+    /** C5: столкновения — ваниль смотрит блок на y = 64; в кубическом мире достаточно колонки */
+    @Redirect(
+        method = { "getCollidingBoundingBoxes", "func_147461_a" },
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/World;blockExists(III)Z"),
+        require = 2,
+        allow = 2)
+    private boolean eh$collisionColumn(World self, int x, int y, int z) {
+        Object cubic = ((ICubicWorld) self).eh$cubic();
+        return cubic == null ? self.blockExists(x, y, z) : CubicHooks.columnLoaded(cubic, x, z);
+    }
+
+    /** C5: блок для столкновений на сервере — без подгрузки с диска (незагруженное — воздух) */
+    @Redirect(
+        method = { "getCollidingBoundingBoxes", "func_147461_a" },
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/World;getBlock(III)Lnet/minecraft/block/Block;"),
+        require = 2,
+        allow = 2)
+    private Block eh$collisionBlock(World self, int x, int y, int z) {
+        Object cubic = ((ICubicWorld) self).eh$cubic();
+        return cubic == null ? self.getBlock(x, y, z) : CubicHooks.collisionBlock(cubic, self, x, y, z);
+    }
+
+    /** C5: поверхность для спавна игрока на сервере — по верху неба колонки (окно 0…255 дало бы y = -1) */
+    @Inject(method = "getTopSolidOrLiquidBlock", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    private void eh$topSolid(int x, int z, CallbackInfoReturnable<Integer> cir) {
+        Object cubic = ((ICubicWorld) this).eh$cubic();
+        if (cubic != null) {
+            int y = CubicHooks.topSolid(cubic, x, z);
+            if (y != Integer.MIN_VALUE) {
+                cir.setReturnValue(y);
+            }
         }
     }
 

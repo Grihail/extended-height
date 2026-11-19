@@ -18,9 +18,9 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.client.RenderStats;
 import io.github.extendedheight.client.SkyFog;
+import io.github.extendedheight.core.YBounds;
 
 /** Цвет тумана расширенного мира по взгляду: вверх — к цвету неба, вниз и под толщей ландшафта — темнее (SkyFog) */
 @Mixin(EntityRenderer.class)
@@ -72,7 +72,7 @@ public abstract class MixinEntityRendererFogTint {
     @Unique
     private boolean eh$tintFog(float partialTicks) {
         EntityLivingBase view = mc.renderViewEntity;
-        if (mc.theWorld == null || view == null || RenderStats.VANILLA_SKY || !ExtendedHeight.isExtended(mc.theWorld)) {
+        if (mc.theWorld == null || view == null || RenderStats.VANILLA_SKY || !YBounds.isTall(mc.theWorld)) {
             return false;
         }
         float up = SkyFog.up(), down = SkyFog.down();

@@ -10,6 +10,7 @@ import org.spongepowered.asm.mixin.injection.Constant.Condition;
 import org.spongepowered.asm.mixin.injection.ModifyConstant;
 
 import io.github.extendedheight.api.ExtendedHeight;
+import io.github.extendedheight.core.YBounds;
 
 /** Клиентские методы ChunkCache для яркости: нули 0, 1, 2 заменены, return 0 (ординал 3) остаётся */
 @Mixin(ChunkCache.class)
@@ -18,6 +19,7 @@ public abstract class MixinChunkCacheClient {
     @Shadow
     private World worldObj;
 
+    /** Пределы мира: диапазон фиксированного режима или предел кубического (C5) */
     @ModifyConstant(
         method = { "getSkyBlockTypeBrightness", "getSpecialBlockBrightness" },
         constant = { @Constant(intValue = 0, ordinal = 0, expandZeroConditions = Condition.LESS_THAN_ZERO),
@@ -26,15 +28,21 @@ public abstract class MixinChunkCacheClient {
         require = 6,
         allow = 6)
     private int eh$minY(int zero) {
-        return ExtendedHeight.getMinY(worldObj);
+        return YBounds.minY(worldObj);
     }
 
     @ModifyConstant(
-        method = { "getSkyBlockTypeBrightness", "getSpecialBlockBrightness", "getHeight" },
+        method = { "getSkyBlockTypeBrightness", "getSpecialBlockBrightness" },
         constant = @Constant(intValue = 256),
-        require = 5,
-        allow = 5)
+        require = 4,
+        allow = 4)
     private int eh$maxYExcl(int value) {
+        return YBounds.maxYExcl(worldObj);
+    }
+
+    /** Высота для чужих: диапазон мира (кубический мир — окно 256) */
+    @ModifyConstant(method = "getHeight", constant = @Constant(intValue = 256), require = 1, allow = 1)
+    private int eh$height(int value) {
         return ExtendedHeight.getMaxY(worldObj) + 1;
     }
 
@@ -44,6 +52,6 @@ public abstract class MixinChunkCacheClient {
         require = 2,
         allow = 2)
     private int eh$maxY(int value) {
-        return ExtendedHeight.getMaxY(worldObj);
+        return YBounds.maxYExcl(worldObj) - 1;
     }
 }

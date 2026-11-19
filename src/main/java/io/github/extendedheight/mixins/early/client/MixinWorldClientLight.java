@@ -7,9 +7,9 @@ import org.spongepowered.asm.mixin.injection.Constant;
 import org.spongepowered.asm.mixin.injection.Constant.Condition;
 import org.spongepowered.asm.mixin.injection.ModifyConstant;
 
-import io.github.extendedheight.api.ExtendedHeight;
+import io.github.extendedheight.core.YBounds;
 
-/** Клиентский getSkyBlockTypeBrightness: нули 0 — return 0, 1 — сравнение, 2 — зажим */
+/** Клиентский getSkyBlockTypeBrightness: нули 0 — return 0, 1 — сравнение, 2 — зажим; пределы мира (и кубического) */
 @Mixin(World.class)
 public abstract class MixinWorldClientLight {
 
@@ -20,11 +20,11 @@ public abstract class MixinWorldClientLight {
         require = 2,
         allow = 2)
     private int eh$minY(int zero) {
-        return ExtendedHeight.getMinY((World) (Object) this);
+        return YBounds.minY((World) (Object) this);
     }
 
     @ModifyConstant(method = "getSkyBlockTypeBrightness", constant = @Constant(intValue = 256), require = 1, allow = 1)
     private int eh$maxYExcl(int value) {
-        return ExtendedHeight.getMaxY((World) (Object) this) + 1;
+        return YBounds.maxYExcl((World) (Object) this);
     }
 }

@@ -12,6 +12,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.core.YBounds;
 
 /** Серверный уровень Distant Horizons: низ мира minY, высота — число блоков диапазона (как в DH для 1.18+) */
 @Pseudo
@@ -24,6 +25,11 @@ public abstract class MixinDhServerLevelWrapper {
 
     @Inject(method = "getMinHeight", at = @At("HEAD"), cancellable = true, require = 1)
     private void eh$minHeight(CallbackInfoReturnable<Integer> cir) {
+        if (YBounds.isCubic(this.level)) {
+            // C5: кубический мир для DH пустой
+            cir.setReturnValue(0);
+            return;
+        }
         HeightRange range = ExtendedHeight.getRange(this.level);
         if (!range.isVanilla()) {
             cir.setReturnValue(range.minY);
@@ -32,6 +38,10 @@ public abstract class MixinDhServerLevelWrapper {
 
     @Inject(method = "getMaxHeight", at = @At("HEAD"), cancellable = true, require = 1)
     private void eh$maxHeight(CallbackInfoReturnable<Integer> cir) {
+        if (YBounds.isCubic(this.level)) {
+            cir.setReturnValue(0);
+            return;
+        }
         HeightRange range = ExtendedHeight.getRange(this.level);
         if (!range.isVanilla()) {
             cir.setReturnValue(range.sectionCount() * 16);

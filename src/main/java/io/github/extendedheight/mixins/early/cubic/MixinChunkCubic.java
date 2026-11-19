@@ -53,6 +53,18 @@ public abstract class MixinChunkCubic {
         }
     }
 
+    /** C5, клиент: высота осадков по верху неба колонки и загруженному кубу (окно 0…255 пустило бы дождь в пещеры) */
+    @Inject(method = "getPrecipitationHeight", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    private void eh$precipitation(int x, int z, CallbackInfoReturnable<Integer> cir) {
+        Object cubic = ((ICubicChunk) this).eh$cubic();
+        if (cubic != null) {
+            int v = CubicHooks.precipitationHeight(cubic, x, z);
+            if (v != Integer.MIN_VALUE) {
+                cir.setReturnValue(v);
+            }
+        }
+    }
+
     /** Перед ванильной выгрузкой колонки: кубы записываются, их сущности и тайлы снимаются с мира */
     @Inject(method = "onChunkUnload", at = @At("HEAD"), require = 1, allow = 1)
     private void eh$unloadCubes(CallbackInfo ci) {

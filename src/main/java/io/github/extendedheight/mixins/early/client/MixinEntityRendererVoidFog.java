@@ -13,6 +13,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.api.HeightRange;
 import io.github.extendedheight.core.VoidEffectsResolver;
+import io.github.extendedheight.core.YBounds;
 
 /** Затемнение пустоты (6.6) в расширенных мирах по VoidEffectsResolver, отсчёт от fogBaseY */
 @Mixin(EntityRenderer.class)
@@ -33,7 +34,7 @@ public abstract class MixinEntityRendererVoidFog {
             return d0;
         }
         HeightRange range = ExtendedHeight.getRange(mc.theWorld);
-        if (range.isVanilla()) {
+        if (range.isVanilla() && !YBounds.isCubic(mc.theWorld)) {
             return d0;
         }
         WorldProvider provider = mc.theWorld.provider;
@@ -49,7 +50,7 @@ public abstract class MixinEntityRendererVoidFog {
         allow = 1)
     private boolean eh$voidFogDistance(WorldProvider provider) {
         boolean vanilla = provider.getWorldHasVoidParticles();
-        if (mc.theWorld == null || !ExtendedHeight.isExtended(mc.theWorld)) {
+        if (mc.theWorld == null || !YBounds.isTall(mc.theWorld)) {
             return vanilla;
         }
         return vanilla && VoidEffectsResolver.effective(mc.theWorld).fog;
@@ -62,6 +63,7 @@ public abstract class MixinEntityRendererVoidFog {
             return d0;
         }
         HeightRange range = ExtendedHeight.getRange(mc.theWorld);
-        return range.isVanilla() ? d0 : d0 - VoidEffectsResolver.fogBaseY(mc.theWorld) / 32.0D;
+        return range.isVanilla() && !YBounds.isCubic(mc.theWorld) ? d0
+            : d0 - VoidEffectsResolver.fogBaseY(mc.theWorld) / 32.0D;
     }
 }

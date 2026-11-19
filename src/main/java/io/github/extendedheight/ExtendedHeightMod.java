@@ -16,6 +16,7 @@ import cpw.mods.fml.common.event.FMLServerStoppedEvent;
 import cpw.mods.fml.common.network.NetworkCheckHandler;
 import cpw.mods.fml.relauncher.Side;
 import io.github.extendedheight.client.ClientRanges;
+import io.github.extendedheight.client.CubicClientHandler;
 import io.github.extendedheight.core.EhConfig;
 import io.github.extendedheight.core.MixinPlugin;
 import io.github.extendedheight.core.gen.PregenScheduler;
@@ -24,6 +25,7 @@ import io.github.extendedheight.selftest.FlightBench;
 import io.github.extendedheight.selftest.SelfTest;
 import io.github.extendedheight.selftest.VanillaS21Injector;
 import io.github.extendedheight.selftest.WorldTypeExtendedTest;
+import io.github.extendedheight.selftest.bench2048.RootsCubicWorldType;
 import io.github.extendedheight.selftest.bench2048.RootsWorldType;
 
 @Mod(
@@ -56,10 +58,13 @@ public class ExtendedHeightMod {
             // Мир-бенчмарк в меню по конфигу; после стенда flight — его диапазон
             if (EhConfig.benchmarkWorldType) {
                 RootsWorldType.register(-1024, 1023);
+                // C5: «Корни ∞» — кубический мир (экспериментально)
+                RootsCubicWorldType.register();
             }
             if (event.getSide()
                 .isClient()) {
                 ClientRanges.init();
+                CubicClientHandler.init();
             }
         }
     }

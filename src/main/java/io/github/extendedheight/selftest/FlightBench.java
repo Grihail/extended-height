@@ -43,14 +43,24 @@ import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import io.github.extendedheight.ExtendedHeightMod;
 import io.github.extendedheight.api.ExtendedHeight;
+import io.github.extendedheight.api.gen.CubicWorlds;
 import io.github.extendedheight.client.RenderStats;
 import io.github.extendedheight.core.EhConfig;
 import io.github.extendedheight.core.GenProfiler;
+import io.github.extendedheight.core.ICubicChunk;
+import io.github.extendedheight.core.ICubicWorld;
 import io.github.extendedheight.core.MixinPlugin;
+import io.github.extendedheight.core.YBounds;
+import io.github.extendedheight.core.cubic.ClientCubicWorld;
+import io.github.extendedheight.core.cubic.Cube;
+import io.github.extendedheight.core.cubic.CubicColumn;
+import io.github.extendedheight.core.cubic.CubicWorld;
 import io.github.extendedheight.core.gen.DecoratePipeline;
 import io.github.extendedheight.core.gen.PregenScheduler;
 import io.github.extendedheight.core.gen.TerrainPool;
+import io.github.extendedheight.net.CubicPackets;
 import io.github.extendedheight.net.ExtPackets;
+import io.github.extendedheight.selftest.bench2048.RootsCubicWorldType;
 import io.github.extendedheight.selftest.bench2048.RootsWorldType;
 
 /** Фаза flight: одиночный мир ehbench2048, полёт по отрезкам в новых областях, замер тиков сервера и кадров */
@@ -318,11 +328,70 @@ public final class FlightBench {
         return maxTicks > 0 ? Math.min(t, maxTicks) : t;
     }
 
-    /** Pre-init: тип мира ehbench2048 с высотой из свойств */
+    /** Pre-init: тип мира ehbench2048 с высотой из свойств; flightWorld=cubic — «Корни ∞» (C5) */
     public static void registerWorldType() {
+        if (cubicWorld()) {
+            worldType = RootsCubicWorldType.register();
+            return;
+        }
         int min = Integer.parseInt(SelfTest.property("flightMinY", "-1024"));
         int max = Integer.parseInt(SelfTest.property("flightMaxY", "1023"));
         worldType = RootsWorldType.register(min, max);
+    }
+
+    /** C5: стенд летает в кубическом мире «Корни ∞» */
+    static boolean cubicWorld() {
+        return "cubic".equals(SelfTest.property("flightWorld", "fixed"));
+    }
+
+    /** Блок без подгрузки кубов сервера (диагностика) */
+    private static net.minecraft.block.Block blockAt(World w, int x, int y, int z) {
+        return YBounds.isCubic(w) ? CubicWorlds.peekBlock(w, x, y, z) : w.getBlock(x, y, z);
+    }
+
+    /** Байт массивов секций (кубов) в мире: сервер или клиент; оценка памяти данных */
+    private static long dataBytes(World w, int cx, int cz, int radius) {
+        if (w == null) {
+            return 0;
+        }
+        Object cubic = ((ICubicWorld) w).eh$cubic();
+        if (cubic instanceof CubicWorld) {
+            long n = 0;
+            for (Object o : ((WorldServer) w).theChunkProviderServer.loadedChunks) {
+                CubicColumn col = (CubicColumn) ((ICubicChunk) o).eh$cubic();
+                if (col != null) {
+                    for (Cube c : col.cubeList()) {
+                        n += Cube.storageBytes(c.storage());
+                    }
+                }
+            }
+            return n;
+        }
+        if (cubic instanceof ClientCubicWorld) {
+            return ((ClientCubicWorld) cubic).dataBytes();
+        }
+        long n = 0;
+        if (w instanceof WorldServer) {
+            for (Object o : ((WorldServer) w).theChunkProviderServer.loadedChunks) {
+                for (net.minecraft.world.chunk.storage.ExtendedBlockStorage s : ((Chunk) o).getBlockStorageArray()) {
+                    n += Cube.storageBytes(s);
+                }
+            }
+            return n;
+        }
+        for (int x = cx - radius; x <= cx + radius; x++) {
+            for (int z = cz - radius; z <= cz + radius; z++) {
+                Chunk c = w.getChunkProvider()
+                    .provideChunk(x, z);
+                if (c == null || c.isEmpty()) {
+                    continue;
+                }
+                for (net.minecraft.world.chunk.storage.ExtendedBlockStorage s : c.getBlockStorageArray()) {
+                    n += Cube.storageBytes(s);
+                }
+            }
+        }
+        return n;
     }
 
     static void start(SelfTest report) {
@@ -868,7 +937,7 @@ public final class FlightBench {
         Chunk c = world.getChunkFromBlockCoords(x, z);
         int nonAir = 0;
         for (int y = minY; y <= maxY; y++) {
-            if (world.getBlock(x, y, z) != Blocks.air) {
+            if (blockAt(world, x, y, z) != Blocks.air) {
                 nonAir++;
             }
         }
@@ -1126,6 +1195,37 @@ public final class FlightBench {
                     .getLoadedChunkCount(),
                 PregenScheduler.generated(),
                 PregenScheduler.pressureTicks()));
+        // Данные блоков и света: сервер и клиент по отдельности (оценка по массивам)
+        int pcx = MathHelper.floor_double(mc.thePlayer.posX) >> 4,
+            pcz = MathHelper.floor_double(mc.thePlayer.posZ) >> 4;
+        Object ccw = ((ICubicWorld) mc.theWorld).eh$cubic();
+        report.benchLine(
+            String.format(
+                Locale.ROOT,
+                "%sdata_client client_mb=%.1f client_cubes=%d",
+                p,
+                dataBytes(mc.theWorld, pcx, pcz, viewDistance + 2) / 1048576.0,
+                ccw instanceof ClientCubicWorld ? ((ClientCubicWorld) ccw).loadedCubeCount() : -1));
+        if (ccw instanceof ClientCubicWorld) {
+            report.benchLine(p + "cubic_client " + ((ClientCubicWorld) ccw).stats() + "; " + CubicPackets.stats());
+        }
+        // Сервер — в его потоке (списки колонок меняются в тике)
+        serverTasks.add(() -> {
+            WorldServer sw = MinecraftServer.getServer()
+                .worldServerForDimension(0);
+            Object sc = ((ICubicWorld) sw).eh$cubic();
+            report.benchLine(
+                String.format(
+                    Locale.ROOT,
+                    "%sdata_server server_mb=%.1f server_cubes=%d",
+                    p,
+                    dataBytes(sw, 0, 0, 0) / 1048576.0,
+                    sc instanceof CubicWorld ? ((CubicWorld) sc).loadedCubeCount() : -1));
+            if (sc instanceof CubicWorld) {
+                report.benchLine(p + "cubic_send " + ((CubicWorld) sc).players.stats());
+                report.benchLine(p + "cubic_world " + ((CubicWorld) sc).stats());
+            }
+        });
         // Конвейер G6 и пул: накопительно с запуска
         report.benchLine(p + "pipeline " + DecoratePipeline.stats() + " pool_queue=" + TerrainPool.queueSize());
     }
@@ -1388,6 +1488,15 @@ public final class FlightBench {
                 fr[i] = all.get(i);
             }
             stats("flight total client_frame", fr);
+        }
+        // Строки сервера последнего отрезка пишет поток сервера: ждём их не дольше 3 с
+        long until = System.nanoTime() + 3_000_000_000L;
+        while (!serverTasks.isEmpty() && System.nanoTime() < until) {
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                break;
+            }
         }
         report.benchLine("flight total long_ticks_over100 " + longTickCount.get());
         for (String l : longTicks) {

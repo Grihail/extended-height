@@ -14,6 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.core.YBounds;
 
 /** ChunkCache (2.15): границы y 0/256/255 — по диапазону мира */
 @Mixin(ChunkCache.class)
@@ -28,6 +29,12 @@ public abstract class MixinChunkCache {
     private void eh$captureRange(World world, int x1, int y1, int z1, int x2, int y2, int z2, int border,
         CallbackInfo ci) {
         if (world != null) {
+            if (world.isRemote && YBounds.isCubic(world)) {
+                // C5: рендер-кэш клиента кубического мира — весь Y (сервер — окно 0…255 до C6: иначе подгрузка)
+                eh$minY = YBounds.minY(world);
+                eh$maxY = YBounds.maxYExcl(world) - 1;
+                return;
+            }
             HeightRange range = ExtendedHeight.getRange(world);
             eh$minY = range.minY;
             eh$maxY = range.maxY;

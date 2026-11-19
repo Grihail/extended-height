@@ -73,7 +73,19 @@ public final class EhConfig {
     /** Тип мира стенда «корни 2048» в меню создания мира */
     public static volatile boolean benchmarkWorldType = true;
 
+    public static final String CATEGORY_CUBIC = "cubic";
+    /** C5: вертикальная дальность кубического мира в кубах; 0 — как горизонтальная (дальность сервера) */
+    public static volatile int cubicVerticalViewDistance = 0;
+    /** C5: бюджет отправки кубов игроку за тик, КиБ несжатых данных */
+    public static volatile int cubicSendBudgetKb = 512;
+
     private EhConfig() {}
+
+    /** C5: вертикальная дальность сервера при горизонтальной h: ключ конфига или h, не больше 16 */
+    public static int cubicVertical(int h) {
+        int v = cubicVerticalViewDistance > 0 ? cubicVerticalViewDistance : h;
+        return Math.max(1, Math.min(RenderDistanceLimit.MAX_EXTENDED, v));
+    }
 
     public static void load(File file) {
         Configuration c = new Configuration(file);
@@ -176,6 +188,7 @@ public final class EhConfig {
                 + "switches it off too.");
 
         loadGeneration(c);
+        loadCubic(c);
         if (version < 4 && terrainThreads == -1) {
             // Старое «ядра минус 2» занимало весь процессор: переходим на 2 потока
             terrainThreads = 2;
@@ -288,8 +301,32 @@ public final class EhConfig {
             "benchmarkWorldType",
             CATEGORY_GENERATION,
             true,
-            "Adds the benchmark world type \"Roots 2048\" (y -1024..1023, stone roots through the whole height) to the "
-                + "world creation menu. Needs a restart.");
+            "Adds the benchmark world types \"Roots 2048\" (y -1024..1023, stone roots through the whole height) and "
+                + "\"Roots Infinite\" (EXPERIMENTAL cubic world, infinite height) to the world creation menu. Needs a "
+                + "restart.");
+    }
+
+    private static void loadCubic(Configuration c) {
+        c.setCategoryComment(
+            CATEGORY_CUBIC,
+            "EXPERIMENTAL cubic worlds (infinite height, made of 16x16x16 cubes). A cubic world cannot be opened by "
+                + "older versions of the mod.");
+        cubicVerticalViewDistance = c.getInt(
+            "verticalViewDistance",
+            CATEGORY_CUBIC,
+            0,
+            0,
+            RenderDistanceLimit.MAX_EXTENDED,
+            "Server: cubes loaded and sent above and below each player. 0 - the same as the horizontal view distance. "
+                + "Never more than the player's own render distance.");
+        cubicSendBudgetKb = c.getInt(
+            "sendBudgetKb",
+            CATEGORY_CUBIC,
+            512,
+            16,
+            16384,
+            "Server: uncompressed cube data sent to one player per tick, in KiB; the nearest cubes in the direction "
+                + "of view go first.");
     }
 
     public static boolean isVanillaWorldType(WorldType type) {

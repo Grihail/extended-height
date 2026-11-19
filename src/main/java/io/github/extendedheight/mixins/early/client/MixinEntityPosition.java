@@ -8,7 +8,7 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.Constant;
 import org.spongepowered.asm.mixin.injection.ModifyConstant;
 
-import io.github.extendedheight.api.ExtendedHeight;
+import io.github.extendedheight.core.YBounds;
 
 /** Сущности ниже 0 на клиенте не прыгают в y 0: поиск верхнего бокса начинается с -бесконечности */
 @Mixin(Entity.class)
@@ -24,6 +24,6 @@ public abstract class MixinEntityPosition {
         require = 1,
         allow = 1)
     private double eh$highestBoxStart(double zero) {
-        return worldObj != null && ExtendedHeight.isExtended(worldObj) ? Double.NEGATIVE_INFINITY : zero;
+        return worldObj != null && YBounds.isTall(worldObj) ? Double.NEGATIVE_INFINITY : zero;
     }
 }

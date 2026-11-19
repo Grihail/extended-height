@@ -18,7 +18,8 @@ public final class VoidEffectsResolver {
     /** @return null для ванильных миров (работает ванильный код) */
     public static VoidEffects effective(World world) {
         HeightRange range = ExtendedHeight.getRange(world);
-        if (range.isVanilla()) {
+        // C5: кубический мир (диапазон окна ванильный) — тоже эффекты мира
+        if (range.isVanilla() && !YBounds.isCubic(world)) {
             return null;
         }
         VoidEffects chosen = worldChoice(world);

@@ -4,6 +4,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicIntegerArray;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import net.minecraft.network.EnumConnectionState;
@@ -20,8 +21,8 @@ import net.minecraft.network.play.server.S28PacketEffect;
 import com.google.common.collect.BiMap;
 
 import io.github.extendedheight.ExtendedHeightMod;
-import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.core.YBounds;
 import io.netty.buffer.Unpooled;
 
 /** Расширенные пакеты (5.B): регистрация в PLAY, замена исходящих ванильных и счётчики самотеста */
@@ -46,6 +47,8 @@ public final class ExtPackets {
 
     /** Диапазон текущего мира клиента; подменяется клиентом (на выделенном сервере ваниль) */
     public static volatile Supplier<HeightRange> clientRange = () -> HeightRange.VANILLA;
+    /** C5: текущий мир клиента кубический; подменяется клиентом */
+    public static volatile BooleanSupplier clientCubic = () -> false;
 
     /** Только самотест: сериализовать каждый расширенный пакет даже в памяти одиночной игры */
     public static volatile boolean forceWireRoundTrip;
@@ -68,11 +71,13 @@ public final class ExtPackets {
         registerOne(play.func_150755_b(), byClass, S_HEIGHT_TABLE, SPacketHeightTable.class, "SERVER->CLIENT");
         registerOne(play.func_150753_a(), byClass, C_DIGGING, CPacketExtDigging.class, "CLIENT->SERVER");
         registerOne(play.func_150753_a(), byClass, C_PLACEMENT, CPacketExtPlacement.class, "CLIENT->SERVER");
+        // C5: пакеты кубического мира
+        CubicPackets.register(play.func_150755_b(), byClass);
     }
 
     @SuppressWarnings({ "unchecked", "rawtypes" })
-    private static void registerOne(BiMap ids, Map<Class<?>, EnumConnectionState> byClass, int id,
-        Class<? extends Packet> type, String direction) {
+    static void registerOne(BiMap ids, Map<Class<?>, EnumConnectionState> byClass, int id, Class<? extends Packet> type,
+        String direction) {
         Object taken = ids.get(id);
         if (taken != null) {
             throw new IllegalStateException(
@@ -133,8 +138,7 @@ public final class ExtPackets {
                 S23PacketBlockChange p = (S23PacketBlockChange) packet;
                 NetHandlerPlayServer h = (NetHandlerPlayServer) handler;
                 int y = SPacketExtBlockChange.y(p);
-                if ((y < 0 || y > 255) && h.playerEntity != null
-                    && ExtendedHeight.isExtended(h.playerEntity.worldObj)) {
+                if ((y < 0 || y > 255) && h.playerEntity != null && YBounds.isTall(h.playerEntity.worldObj)) {
                     packet = SPacketExtBlockChange.copyOf(p);
                     SENT.incrementAndGet(BLOCK);
                 }
@@ -154,8 +158,7 @@ public final class ExtPackets {
                 S28PacketEffect p = (S28PacketEffect) packet;
                 NetHandlerPlayServer h = (NetHandlerPlayServer) handler;
                 int y = SPacketExtEffect.y(p);
-                if ((y < 0 || y > 255) && h.playerEntity != null
-                    && ExtendedHeight.isExtended(h.playerEntity.worldObj)) {
+                if ((y < 0 || y > 255) && h.playerEntity != null && YBounds.isTall(h.playerEntity.worldObj)) {
                     packet = SPacketExtEffect.copyOf(p);
                     SENT.incrementAndGet(EFFECT);
                 }
@@ -163,8 +166,8 @@ public final class ExtPackets {
         } else if (type == C07PacketPlayerDigging.class) {
             C07PacketPlayerDigging p = (C07PacketPlayerDigging) packet;
             int y = p.func_149503_d();
-            if ((y < 0 || y > 255) && !clientRange.get()
-                .isVanilla()) {
+            if ((y < 0 || y > 255) && (!clientRange.get()
+                .isVanilla() || clientCubic.getAsBoolean())) {
                 packet = CPacketExtDigging.copyOf(p);
                 SENT.incrementAndGet(DIGGING);
             }
@@ -173,8 +176,8 @@ public final class ExtPackets {
             int y = p.func_149571_d();
             // направление 255 — «использовать предмет» с позицией (-1, -1, -1): остаётся ванильным
             if (p.func_149568_f() != 255 && (y < 0 || y > 255)
-                && !clientRange.get()
-                    .isVanilla()) {
+                && (!clientRange.get()
+                    .isVanilla() || clientCubic.getAsBoolean())) {
                 packet = CPacketExtPlacement.copyOf(p);
                 SENT.incrementAndGet(PLACEMENT);
             }

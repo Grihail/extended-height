@@ -18,6 +18,7 @@ import io.github.extendedheight.api.HeightRange;
 import io.github.extendedheight.api.VoidEffects;
 import io.github.extendedheight.client.VoidStats;
 import io.github.extendedheight.core.VoidEffectsResolver;
+import io.github.extendedheight.core.YBounds;
 
 /** Частицы пустоты в расширенных мирах — по действующим VoidEffects (зона и количество) */
 @Mixin(WorldClient.class)
@@ -30,7 +31,7 @@ public abstract class MixinWorldClientVoid {
     private void eh$voidParticles(int x, int y, int z, CallbackInfo ci) {
         World world = (World) (Object) this;
         HeightRange range = ExtendedHeight.getRange(world);
-        if (range.isVanilla()) {
+        if (range.isVanilla() && !YBounds.isCubic(world)) {
             return;
         }
         ci.cancel();

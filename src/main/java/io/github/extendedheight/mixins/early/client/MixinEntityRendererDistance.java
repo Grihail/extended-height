@@ -9,8 +9,8 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
-import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.core.RenderDistanceLimit;
+import io.github.extendedheight.core.YBounds;
 
 /** Дальняя плоскость камеры не дальше лимита рендера MixinRenderGlobal (16) */
 @Mixin(EntityRenderer.class)
@@ -29,6 +29,6 @@ public abstract class MixinEntityRendererDistance {
         allow = 1)
     private int eh$farPlaneDistance(GameSettings settings) {
         return RenderDistanceLimit
-            .clamp(mc.theWorld != null && ExtendedHeight.isExtended(mc.theWorld), settings.renderDistanceChunks);
+            .clamp(mc.theWorld != null && YBounds.isTall(mc.theWorld), settings.renderDistanceChunks);
     }
 }

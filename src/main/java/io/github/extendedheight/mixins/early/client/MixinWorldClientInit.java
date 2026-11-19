@@ -8,9 +8,10 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import io.github.extendedheight.client.ClientRanges;
+import io.github.extendedheight.client.CubicClientHandler;
 import io.github.extendedheight.core.IExtendedHeightWorld;
 
-/** Клиентские миры: диапазон из таблицы сервера задаётся в finishSetup() перед createChunkProvider() */
+/** Клиентские миры: диапазон и кубический режим (C5) из таблиц сервера — в finishSetup() до провайдера чанков */
 @Mixin(World.class)
 public abstract class MixinWorldClientInit {
 
@@ -25,5 +26,6 @@ public abstract class MixinWorldClientInit {
         allow = 1)
     private void eh$resolveRangeClient(CallbackInfo ci) {
         ((IExtendedHeightWorld) this).eh$setRange(ClientRanges.resolve((World) (Object) this));
+        CubicClientHandler.setupWorld((World) (Object) this);
     }
 }

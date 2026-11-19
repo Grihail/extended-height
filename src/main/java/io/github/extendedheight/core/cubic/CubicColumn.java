@@ -1,9 +1,15 @@
 package io.github.extendedheight.core.cubic;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import net.minecraft.block.Block;
+import net.minecraft.entity.Entity;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
@@ -38,13 +44,38 @@ public final class CubicColumn {
     private final List[] ownLists;
     /** Последний найденный куб: соседние вызовы getBlock обычно в нём */
     private Cube last;
+    /** C5: клиентский мир колонки; null — колонка сервера (тогда world не null) */
+    public final ClientCubicWorld client;
+    /** C5, клиент: сущности по cy, не зависят от загрузки кубов (сервер шлёт их по колонкам) */
+    Map<Integer, List<Entity>> clientEntities;
 
     CubicColumn(CubicWorld world, Chunk chunk) {
         this.world = world;
+        this.client = null;
         this.chunk = chunk;
         this.cx = chunk.xPosition;
         this.cz = chunk.zPosition;
         this.ownLists = chunk.entityLists.clone();
+    }
+
+    /** C5: колонка клиентского мира */
+    CubicColumn(ClientCubicWorld client, Chunk chunk) {
+        this.world = null;
+        this.client = client;
+        this.chunk = chunk;
+        this.cx = chunk.xPosition;
+        this.cz = chunk.zPosition;
+        this.ownLists = chunk.entityLists.clone();
+    }
+
+    /** C5: верх неба по столбикам в кубах (сервер — текущий, клиент — из пакета колонки); null — неизвестен */
+    public int[] skyTops() {
+        return client != null ? skyTop : world.light.tops(this);
+    }
+
+    /** C5, клиент: верх неба из пакета колонки */
+    void setSkyTops(int[] tops) {
+        skyTop = tops;
     }
 
     /** Загруженный куб или null; без диска */
@@ -90,18 +121,49 @@ public final class CubicColumn {
         }
         Cube c = cubes.get(cy);
         chunk.getBlockStorageArray()[cy] = c == null ? null : c.storage();
-        chunk.entityLists[cy] = c == null ? ownLists[cy] : c.entityList;
+        if (client == null) {
+            // Клиент держит сущности в своей карте: списки окна остаются пустыми
+            chunk.entityLists[cy] = c == null ? ownLists[cy] : c.entityList;
+        }
     }
 
     /** Хранилище для записи блока; создаётся пустое, окно обновляется */
     ExtendedBlockStorage storageForWrite(Cube cube) {
         if (cube.storage() == null) {
-            cube.storageForWrite(world.hasSky);
-            // Свет нового хранилища — как у куба без него: небо 15 выше верха, иначе 0
-            world.light.fillDefault(this, cube);
+            if (client != null) {
+                cube.storageForWrite(client.hasSky);
+                client.fillDefault(this, cube);
+            } else {
+                cube.storageForWrite(world.hasSky);
+                // Свет нового хранилища — как у куба без него: небо 15 выше верха, иначе 0
+                world.light.fillDefault(this, cube);
+            }
             updateWindow(cube.cy);
         }
         return cube.storage();
+    }
+
+    // ---- C5: сущности клиентской колонки ----
+
+    /** Список сущностей cy (клиент); create — создать пустой */
+    List<Entity> clientList(int cy, boolean create) {
+        if (clientEntities == null) {
+            if (!create) {
+                return null;
+            }
+            clientEntities = new HashMap<>();
+        }
+        List<Entity> l = clientEntities.get(cy);
+        if (l == null && create) {
+            l = new ArrayList<>(2);
+            clientEntities.put(cy, l);
+        }
+        return l;
+    }
+
+    /** Все списки сущностей клиентской колонки */
+    Collection<List<Entity>> clientLists() {
+        return clientEntities == null ? Collections.<List<Entity>>emptyList() : clientEntities.values();
     }
 
     /** heightMap для чужих модов: верх непрозрачного по индексу, зажатый в 0…256 */

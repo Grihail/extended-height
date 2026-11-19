@@ -53,7 +53,7 @@ import io.github.extendedheight.mixins.early.cubic.WorldServerTicksAccessor;
 /** Состояние кубического измерения на сервере: загрузка, генерация (конвейер C3), сохранение и выгрузка кубов */
 public final class CubicWorld {
 
-    /** Вертикальная дальность загрузки вокруг игрока в кубах (не больше горизонтальной) */
+    /** Вертикальная дальность точек стенда в кубах (не больше горизонтальной); игроки — ключ cubic (C5) */
     public static volatile int verticalViewDistance = 8;
     /** Бюджет загрузки вокруг игроков за тик */
     private static final long LOAD_BUDGET_NANOS = 10_000_000L;
@@ -84,6 +84,10 @@ public final class CubicWorld {
     private volatile CubicStorage storage;
     /** C4: свет кубов */
     public final CubicLight light = new CubicLight(this);
+    /** C5: отправка кубов игрокам */
+    public final PlayerCubeMap players = new PlayerCubeMap(this);
+    /** C5: вставок кубов в мир с запуска (игроку есть что слать) */
+    long insertions;
     private ICubicGenerator generator;
     private boolean generatorResolved;
     private CubePipeline pipeline;
@@ -100,8 +104,7 @@ public final class CubicWorld {
     public int benchBudget;
     private int ticks;
     /** Смещения коробки вокруг игрока по возрастанию расстояния; ключ — (H, V) */
-    private int[] boxOffsets;
-    private int boxH = -1, boxV = -1;
+    private final Map<Long, int[]> offsetCache = new HashMap<>();
 
     // ---- счётчики (главный поток, кроме offThreadReads) ----
     public long syncLoads;
@@ -565,6 +568,7 @@ public final class CubicWorld {
     private void insert(CubicColumn col, Cube cube, boolean fromDisk) {
         cube.setState(CubeState.LOADED);
         col.put(cube);
+        insertions++;
         if (cube.cy >= 0 && cube.cy < 16) {
             // Окно 0…15: колонка и три соседа с меньшими x, z могут стать готовыми к чужому populate
             populateCandidates.add(ChunkCoordIntPair.chunkXZ2Int(col.cx, col.cz));
@@ -968,8 +972,14 @@ public final class CubicWorld {
                 : MinecraftServer.getServer()
                     .getConfigurationManager()
                     .getViewDistance();
-        int v = benchV > 0 ? benchV : Math.min(verticalViewDistance, h);
-        List<double[]> focus = focus();
+        List<double[]> focus = focus(h);
+        int v = 0;
+        for (double[] f : focus) {
+            v = Math.max(v, (int) f[9]);
+        }
+        if (v == 0) {
+            v = benchV > 0 ? benchV : Math.min(verticalViewDistance, h);
+        }
         CubePipeline p = pipeline();
         double maxSpeed = 0;
         if (p != null) {
@@ -983,10 +993,10 @@ public final class CubicWorld {
             p.setFocus(f);
         }
         if (!focus.isEmpty()) {
-            loadAround(focus, h, v);
+            loadAround(focus, h);
         }
         if (p != null && !focus.isEmpty() && ticks % PREGEN_EVERY == 0) {
-            pregen(focus, h, v);
+            pregen(focus, h);
         }
         populateWindows();
         light.tick();
@@ -1003,21 +1013,25 @@ public final class CubicWorld {
         if (ticks % 20 == 0) {
             sweep(focus, h + 1, v + 1);
         }
+        // C5: колонки и кубы игрокам — после пересвета, чтобы свежие кубы уходили уже со светом
+        players.tick(h);
         long dt = System.nanoTime() - t0;
         tickNanos += dt;
         maxTickNanos = Math.max(maxTickNanos, dt);
     }
 
-    /** Точки интереса: (x, y, z, vx, vy, vz в блоках за тик, dx, dy, dz взгляда) — игроки или точки стенда */
-    private List<double[]> focus() {
+    /** Точки интереса: x, y, z, скорость, взгляд, V и окно (1 — игрок: окно 0…15 грузится целиком, C5) */
+    private List<double[]> focus(int h) {
         List<double[]> out = new ArrayList<>();
         double[][] bench = benchFocus;
         if (bench != null) {
+            int bv = benchV > 0 ? benchV : Math.min(verticalViewDistance, h);
             for (double[] b : bench) {
                 double len = Math.sqrt(b[3] * b[3] + b[4] * b[4] + b[5] * b[5]);
                 double[] d = len < 1e-9 ? new double[3]
                     : ViewOrder.blend(b[3] / len, b[4] / len, b[5] / len, b[3], b[4], b[5]);
-                out.add(new double[] { b[0], b[1], b[2], b[3], b[4], b[5], d[0], d[1], d[2] });
+                // Стенд: прежняя коробка без окна, чтобы сценарии C2–C4 не менялись
+                out.add(new double[] { b[0], b[1], b[2], b[3], b[4], b[5], d[0], d[1], d[2], bv, 0 });
             }
             return out;
         }
@@ -1042,77 +1056,116 @@ public final class CubicWorld {
             m[1] = pl.posY;
             m[2] = pl.posZ;
             double[] d = ViewOrder.direction3d(pl, m[3], m[4], m[5]);
-            out.add(new double[] { pl.posX, pl.posY, pl.posZ, m[3], m[4], m[5], d[0], d[1], d[2] });
+            int pv = pl instanceof net.minecraft.entity.player.EntityPlayerMP
+                ? PlayerCubeMap.verticalFor((net.minecraft.entity.player.EntityPlayerMP) pl, h)
+                : Math.min(verticalViewDistance, h);
+            out.add(new double[] { pl.posX, pl.posY, pl.posZ, m[3], m[4], m[5], d[0], d[1], d[2], pv, 1 });
         }
         motion.keySet()
             .retainAll(seen);
         return out;
     }
 
+    /** C5: сглаженная скорость игрока (блоков за тик) */
+    double[] motionOf(EntityPlayer pl) {
+        double[] m = motion.get(pl.getEntityId());
+        return m == null ? new double[3] : new double[] { m[3], m[4], m[5] };
+    }
+
+    /** Смещения коробки (H, V) по возрастанию расстояния, с кэшем */
+    private int[] offsetsFor(int h, int v) {
+        long key = (long) h << 32 | v;
+        int[] o = offsetCache.get(key);
+        if (o == null) {
+            if (offsetCache.size() > 16) {
+                offsetCache.clear();
+            }
+            o = boxOffsets(h, v);
+            offsetCache.put(key, o);
+        }
+        return o;
+    }
+
     /**
      * Коробка вокруг точек: загруженное пропускаем; готовое из конвейера вставляем, с диска читаем, иначе заказываем
      */
-    private void loadAround(List<double[]> focus, int h, int v) {
-        if (boxOffsets == null || boxH != h || boxV != v) {
-            boxOffsets = boxOffsets(h, v);
-            boxH = h;
-            boxV = v;
-        }
-        CubePipeline p = pipeline();
+    private void loadAround(List<double[]> focus, int h) {
         long deadline = System.nanoTime() + LOAD_BUDGET_NANOS;
         for (double[] f : focus) {
+            int v = (int) f[9];
+            int[] offs = offsetsFor(h, v);
             int pcx = MathHelper.floor_double(f[0]) >> 4;
             int pcy = MathHelper.floor_double(f[1]) >> 4;
             int pcz = MathHelper.floor_double(f[2]) >> 4;
-            for (int i = 0; i < boxOffsets.length; i += 3) {
-                int cy = pcy + boxOffsets[i + 1];
-                if (!isValidCubeY(cy)) {
-                    continue;
-                }
-                int cx = pcx + boxOffsets[i], cz = pcz + boxOffsets[i + 2];
-                CubicColumn col = peekColumn(cx, cz);
-                if (col != null && col.get(cy) != null) {
-                    continue;
-                }
-                int st = p == null ? 0 : p.status(cx, cy, cz);
-                if (st == 1) {
-                    continue;
-                }
-                if (System.nanoTime() > deadline) {
+            for (int i = 0; i < offs.length; i += 3) {
+                if (!ensureCube(pcx + offs[i], pcy + offs[i + 1], pcz + offs[i + 2], deadline)) {
                     return;
                 }
-                if (col == null) {
-                    col = column(cx, cz);
-                }
-                if (st == 2) {
-                    CubePipeline.Ready r = p.take(cx, cy, cz);
-                    if (r != null) {
-                        insertGenerated(col, assemble(r), r);
+            }
+            if (f[10] != 0 && PlayerCubeMap.touchesWindow(pcy, v)) {
+                // C5: коробка игрока задевает окно 0…15 — колонки квадрата грузят его целиком (иначе нет populate)
+                for (int i = 0; i < offs.length; i += 3) {
+                    if (offs[i + 1] != 0) {
+                        continue;
                     }
-                    continue;
-                }
-                if (loadFromDisk(col, cy) != null) {
-                    continue;
-                }
-                if (p == null) {
-                    insertGenerated(col, emptyGenerated(cx, cy, cz), null);
-                    continue;
-                }
-                p.request(cx, cy, cz);
-                requested++;
-                if (p.status(cx, cy, cz) == 2) {
-                    // Готов сразу (свет пустого по подсказкам куба считается тут же или уже посчитан)
-                    CubePipeline.Ready r = p.take(cx, cy, cz);
-                    if (r != null) {
-                        insertGenerated(col, assemble(r), r);
+                    for (int cy = 0; cy < 16; cy++) {
+                        if (Math.abs(cy - pcy) > v && !ensureCube(pcx + offs[i], cy, pcz + offs[i + 2], deadline)) {
+                            return;
+                        }
                     }
                 }
             }
         }
     }
 
+    /** Куб в мир: загруженный — пропуск; готовый из конвейера, с диска, иначе заказ; false — бюджет кончился */
+    private boolean ensureCube(int cx, int cy, int cz, long deadline) {
+        if (!isValidCubeY(cy)) {
+            return true;
+        }
+        CubePipeline p = pipeline();
+        CubicColumn col = peekColumn(cx, cz);
+        if (col != null && col.get(cy) != null) {
+            return true;
+        }
+        int st = p == null ? 0 : p.status(cx, cy, cz);
+        if (st == 1) {
+            return true;
+        }
+        if (System.nanoTime() > deadline) {
+            return false;
+        }
+        if (col == null) {
+            col = column(cx, cz);
+        }
+        if (st == 2) {
+            CubePipeline.Ready r = p.take(cx, cy, cz);
+            if (r != null) {
+                insertGenerated(col, assemble(r), r);
+            }
+            return true;
+        }
+        if (loadFromDisk(col, cy) != null) {
+            return true;
+        }
+        if (p == null) {
+            insertGenerated(col, emptyGenerated(cx, cy, cz), null);
+            return true;
+        }
+        p.request(cx, cy, cz);
+        requested++;
+        if (p.status(cx, cy, cz) == 2) {
+            // Готов сразу (свет пустого по подсказкам куба считается тут же или уже посчитан)
+            CubePipeline.Ready r = p.take(cx, cy, cz);
+            if (r != null) {
+                insertGenerated(col, assemble(r), r);
+            }
+        }
+        return true;
+    }
+
     /** Генерация заранее: коробка вокруг точки упреждения (скорость × 3 с); диск проверяется до заказа */
-    private void pregen(List<double[]> focus, int h, int v) {
+    private void pregen(List<double[]> focus, int h) {
         CubePipeline p = pipeline();
         if (TerrainPool.queueSize() > QUEUE_PER_THREAD * Math.max(1, TerrainPool.configuredThreads())) {
             // Пул не успевает: заранее не копим, иначе нужное сейчас ждёт за горой задач
@@ -1127,6 +1180,7 @@ public final class CubicWorld {
             int pcx = MathHelper.floor_double(f[0] + f[3] * PREDICT_TICKS) >> 4;
             int pcy = MathHelper.floor_double(f[1] + f[4] * PREDICT_TICKS) >> 4;
             int pcz = MathHelper.floor_double(f[2] + f[5] * PREDICT_TICKS) >> 4;
+            int[] boxOffsets = offsetsFor(h, (int) f[9]);
             for (int i = 0; i < boxOffsets.length; i += 3) {
                 int cy = pcy + boxOffsets[i + 1];
                 if (!isValidCubeY(cy)) {
@@ -1254,12 +1308,20 @@ public final class CubicWorld {
         return n;
     }
 
+    /** Куб в коробке точки: v — общий запас; у игроков (C5) — своя дальность + 1 и окно 0…15 */
     private static boolean near(List<double[]> focus, Cube cube, int h, int v) {
         for (double[] p : focus) {
             int pcx = MathHelper.floor_double(p[0]) >> 4;
             int pcy = MathHelper.floor_double(p[1]) >> 4;
             int pcz = MathHelper.floor_double(p[2]) >> 4;
-            if (Math.abs(cube.cx - pcx) <= h && Math.abs(cube.cz - pcz) <= h && Math.abs(cube.cy - pcy) <= v) {
+            if (Math.abs(cube.cx - pcx) > h || Math.abs(cube.cz - pcz) > h) {
+                continue;
+            }
+            int pv = p.length > 9 ? (int) p[9] + 1 : v;
+            if (Math.abs(cube.cy - pcy) <= pv) {
+                return true;
+            }
+            if (p.length > 10 && p[10] != 0 && cube.cy >= 0 && cube.cy < 16 && PlayerCubeMap.touchesWindow(pcy, pv)) {
                 return true;
             }
         }
@@ -1312,6 +1374,8 @@ public final class CubicWorld {
             + windowDrops
             + "; light: "
             + light.stats()
+            + "; players: "
+            + players.stats()
             + (pipeline == null ? "" : "; pipeline: " + pipeline.stats());
     }
 }

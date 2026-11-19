@@ -6,6 +6,9 @@ import net.minecraft.world.EnumSkyBlock;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
+import io.github.extendedheight.core.ICubicWorld;
+import io.github.extendedheight.core.cubic.CubicHooks;
+
 /** Небо за обрезанным окном рендера ландшафтом уходит в цвет тумана: 0 — ванильное небо, 1 — целиком туман */
 public final class SkyFog {
 
@@ -37,7 +40,20 @@ public final class SkyFog {
         }
         if (now - lastScan > SCAN_PERIOD_NS) {
             lastScan = now;
-            scan(w, MathHelper.floor_double(camX) >> 4, MathHelper.floor_double(camZ) >> 4, renderDistance);
+            Object cubic = ((ICubicWorld) w).eh$cubic();
+            if (cubic != null) {
+                // C5: верх и низ ландшафта — по пришедшим кубам и верху неба колонок
+                int[] s = CubicHooks.clientTerrainSpan(
+                    cubic,
+                    MathHelper.floor_double(camX) >> 4,
+                    MathHelper.floor_double(camY) >> 4,
+                    MathHelper.floor_double(camZ) >> 4,
+                    renderDistance);
+                topY = s[0];
+                bottomY = s[1];
+            } else {
+                scan(w, MathHelper.floor_double(camX) >> 4, MathHelper.floor_double(camZ) >> 4, renderDistance);
+            }
         }
         float end = renderDistance * 16.0F;
         float start = end * 0.75F;

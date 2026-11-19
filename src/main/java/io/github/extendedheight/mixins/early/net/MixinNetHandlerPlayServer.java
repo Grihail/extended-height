@@ -18,6 +18,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.core.YBounds;
 import io.github.extendedheight.net.SPacketHeightTable;
 
 @Mixin(NetHandlerPlayServer.class)
@@ -47,6 +48,10 @@ public abstract class MixinNetHandlerPlayServer {
         require = 4,
         allow = 4)
     private int eh$buildLimit(MinecraftServer server) {
+        if (YBounds.isCubic(playerEntity.worldObj)) {
+            // C5: кубический мир — предел Y мира
+            return YBounds.maxYExcl(playerEntity.worldObj);
+        }
         HeightRange range = ExtendedHeight.getRange(playerEntity.worldObj);
         return range.isVanilla() ? server.getBuildLimit() : range.maxYExclusive();
     }

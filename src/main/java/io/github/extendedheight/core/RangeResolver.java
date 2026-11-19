@@ -87,7 +87,8 @@ public final class RangeResolver {
         if (stored != null) {
             return stored;
         }
-        if (!CubicRegistry.isRequested(dim)) {
+        // C5: верхний мир кубического типа мира («Корни ∞») — тоже запрос
+        if (!CubicRegistry.isRequested(dim) && !(dim == 0 && CubicRegistry.isRequested(root.getTerrainType()))) {
             return null;
         }
         File regionDir = regionDirectory(world);

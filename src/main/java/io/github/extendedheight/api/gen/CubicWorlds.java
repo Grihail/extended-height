@@ -3,6 +3,7 @@ package io.github.extendedheight.api.gen;
 import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
 import net.minecraft.world.World;
+import net.minecraft.world.WorldType;
 
 import io.github.extendedheight.core.CubicRegistry;
 import io.github.extendedheight.core.ICubicWorld;
@@ -17,7 +18,12 @@ public final class CubicWorlds {
         CubicRegistry.register(dimensionId);
     }
 
-    /** Мир кубический (только сервер на этапе C2) */
+    /** Экспериментальное (C5): верхний мир (измерение 0) миров этого типа — кубический; звать в pre-init */
+    public static void registerCubic(WorldType worldType) {
+        CubicRegistry.register(worldType);
+    }
+
+    /** Мир кубический: сервер и, с C5, клиент */
     public static boolean isCubic(World world) {
         return world instanceof ICubicWorld && ((ICubicWorld) world).eh$cubic() != null;
     }

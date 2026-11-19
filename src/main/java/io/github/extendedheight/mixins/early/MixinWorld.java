@@ -40,6 +40,24 @@ public abstract class MixinWorld implements IExtendedHeightWorld, ICubicWorld {
     }
 
     @Override
+    public void eh$setCubic(Object cubic, int minY, int maxYExcl) {
+        eh$cubic = cubic;
+        eh$minY = minY;
+        eh$maxYExcl = maxYExcl;
+        eh$maxY = maxYExcl - 1;
+    }
+
+    @Override
+    public int eh$yMin() {
+        return eh$minY;
+    }
+
+    @Override
+    public int eh$yMaxExcl() {
+        return eh$maxYExcl;
+    }
+
+    @Override
     public HeightRange eh$getRange() {
         return eh$range;
     }

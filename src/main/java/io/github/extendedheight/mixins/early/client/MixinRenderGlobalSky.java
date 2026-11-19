@@ -15,10 +15,10 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.client.RenderStats;
 import io.github.extendedheight.client.SkyFog;
 import io.github.extendedheight.core.RenderDistanceLimit;
+import io.github.extendedheight.core.YBounds;
 
 /** Небо расширенного мира: за обрезанным окном рендера ландшафтом небо уходит в цвет тумана (SkyFog) */
 @Mixin(RenderGlobal.class)
@@ -44,7 +44,7 @@ public abstract class MixinRenderGlobalSky {
     private void eh$skyUp(float partialTicks, CallbackInfo ci) {
         eh$skyFogEnd = Float.NaN;
         EntityLivingBase view = mc.renderViewEntity;
-        if (theWorld == null || view == null || RenderStats.VANILLA_SKY || !ExtendedHeight.isExtended(theWorld)) {
+        if (theWorld == null || view == null || RenderStats.VANILLA_SKY || !YBounds.isTall(theWorld)) {
             return;
         }
         int distance = RenderDistanceLimit.clamp(true, mc.gameSettings.renderDistanceChunks);
@@ -85,7 +85,7 @@ public abstract class MixinRenderGlobalSky {
     @Inject(method = "renderClouds", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void eh$skipFarClouds(float partialTicks, CallbackInfo ci) {
         EntityLivingBase view = mc.renderViewEntity;
-        if (theWorld == null || view == null || RenderStats.VANILLA_SKY || !ExtendedHeight.isExtended(theWorld)) {
+        if (theWorld == null || view == null || RenderStats.VANILLA_SKY || !YBounds.isTall(theWorld)) {
             return;
         }
         double eye = view.lastTickPosY + (view.posY - view.lastTickPosY) * partialTicks;

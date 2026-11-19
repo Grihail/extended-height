@@ -80,6 +80,11 @@ public final class Cube {
         recalcMasks();
     }
 
+    /** C5, клиент: хранилище из пакета без пересчёта масок (индекс поверхности клиенту не нужен) */
+    public void setClientStorage(ExtendedBlockStorage storage) {
+        this.storage = storage;
+    }
+
     /** Хранилище для записи; создаёт пустое при необходимости */
     public ExtendedBlockStorage storageForWrite(boolean hasSky) {
         if (storage == null) {
@@ -184,6 +189,21 @@ public final class Cube {
         if (anyOpaque) {
             opaque[i >> 6] |= bit;
         }
+    }
+
+    /** C5: байт массивов хранилища (блоки, meta, свет, Add) — оценка памяти данных */
+    public static long storageBytes(ExtendedBlockStorage ebs) {
+        if (ebs == null) {
+            return 0;
+        }
+        long n = 4096 + 2048 + 2048;
+        if (ebs.getSkylightArray() != null) {
+            n += 2048;
+        }
+        if (ebs.getBlockMSBArray() != null) {
+            n += 2048;
+        }
+        return n;
     }
 
     @Override

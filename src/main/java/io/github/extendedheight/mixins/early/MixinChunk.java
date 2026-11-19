@@ -261,17 +261,18 @@ public abstract class MixinChunk implements IExtendedHeightChunk, ICubicChunk {
         require = 2,
         allow = 2)
     private int eh$levelsMin(int zero) {
-        return eh$minY;
+        // C5: кубическая колонка — без зажима в окно (рендер-кэш спрашивает любые y)
+        return eh$cubic != null ? Integer.MIN_VALUE : eh$minY;
     }
 
     @ModifyConstant(method = "getAreLevelsEmpty", constant = @Constant(intValue = 256), require = 1, allow = 1)
     private int eh$levelsMaxExcl(int value) {
-        return eh$maxY + 1;
+        return eh$cubic != null ? Integer.MAX_VALUE : eh$maxY + 1;
     }
 
     @ModifyConstant(method = "getAreLevelsEmpty", constant = @Constant(intValue = 255), require = 1, allow = 1)
     private int eh$levelsMax(int value) {
-        return eh$maxY;
+        return eh$cubic != null ? Integer.MAX_VALUE - 1 : eh$maxY;
     }
 
     /** while (y > 0 && l == -1): скан до minY; «нет блока» — minY (ваниль -1) */

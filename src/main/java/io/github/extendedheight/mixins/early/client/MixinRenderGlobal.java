@@ -32,7 +32,9 @@ import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.api.HeightRange;
 import io.github.extendedheight.client.RenderStats;
 import io.github.extendedheight.client.SkyFog;
+import io.github.extendedheight.core.ICubicWorld;
 import io.github.extendedheight.core.RenderDistanceLimit;
+import io.github.extendedheight.core.cubic.CubicHooks;
 
 /**
  * Рендер-чанки расширенного мира: по высоте — скользящее окно 2 * дальность + 1 рядов вокруг камеры (как ванильная
@@ -94,6 +96,18 @@ public abstract class MixinRenderGlobal {
         return theWorld == null ? HeightRange.VANILLA : ExtendedHeight.getRange((World) theWorld);
     }
 
+    /** C5: кубический мир клиента (ClientCubicWorld) или null */
+    @Unique
+    private Object eh$cubic() {
+        return theWorld == null ? null : ((ICubicWorld) theWorld).eh$cubic();
+    }
+
+    /** Мир с окном рендера по высоте: расширенный или кубический */
+    @Unique
+    private boolean eh$tall() {
+        return theWorld != null && (!eh$range().isVanilla() || eh$cubic() != null);
+    }
+
     /** Сколько ближайших кандидатов отбирается за проход очереди */
     @Unique
     private static final int EH_REBUILD_PICK = 48;
@@ -113,7 +127,7 @@ public abstract class MixinRenderGlobal {
     @Inject(method = "updateRenderers", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void eh$updateRenderers(EntityLivingBase viewer, boolean force, CallbackInfoReturnable<Boolean> cir) {
         eh$updateStart = 0;
-        if (force || theWorld == null || eh$range().isVanilla()) {
+        if (force || !eh$tall()) {
             return;
         }
         RenderStats.updateCalls++;
@@ -192,6 +206,12 @@ public abstract class MixinRenderGlobal {
         }
         eh$pcx = MathHelper.floor_double(viewer.posX) >> 4;
         eh$pcz = MathHelper.floor_double(viewer.posZ) >> 4;
+        eh$pcy = MathHelper.floor_double(viewer.posY) >> 4;
+        eh$frameCubic = eh$cubic();
+        eh$frameV = eh$frameCubic == null ? 0 : eh$cubicV();
+        if (eh$cubeSince.size() > 8192) {
+            eh$cubeSince.clear();
+        }
         eh$now = start;
         List<WorldRenderer> queue = worldRenderersToUpdate;
         boolean timeLeft = true;
@@ -199,6 +219,10 @@ public abstract class MixinRenderGlobal {
         while (timeLeft) {
             int picked = eh$pickNearest(queue, viewer);
             if (picked == 0) {
+                if (eh$frameCubic != null) {
+                    // C5: рендереры незагруженных кубов сняты с очереди
+                    queue.removeIf(r -> r == null || !r.needsUpdate);
+                }
                 break;
             }
             for (int i = 0; i < picked; i++) {
@@ -261,6 +285,49 @@ public abstract class MixinRenderGlobal {
         return wait;
     }
 
+    /** C5: ближе этого (квадрат, 32 блока) рендерер куба не ждёт соседей */
+    @Unique
+    private static final float EH_NO_WAIT_SQ = 32.0F * 32.0F;
+
+    /** C5: кубический мир этого кадра пересборки, вертикальная дальность и куб камеры */
+    @Unique
+    private Object eh$frameCubic;
+    @Unique
+    private int eh$frameV, eh$pcy;
+    /** C5: рендереры, ждущие соседние кубы, и начало ожидания */
+    @Unique
+    private final java.util.IdentityHashMap<WorldRenderer, Long> eh$cubeSince = new java.util.IdentityHashMap<>();
+
+    /** C5: соседний по грани куб внутри дальности ещё не пришёл — ждём не дольше секунды (как соседний чанк) */
+    @Unique
+    private boolean eh$cubeWaits(WorldRenderer r, int cx, int cy, int cz) {
+        boolean missing = false;
+        for (int d = 0; d < 6 && !missing; d++) {
+            int nx = cx + (d == 0 ? 1 : d == 1 ? -1 : 0);
+            int ny = cy + (d == 2 ? 1 : d == 3 ? -1 : 0);
+            int nz = cz + (d == 4 ? 1 : d == 5 ? -1 : 0);
+            missing = Math.max(Math.abs(nx - eh$pcx), Math.abs(nz - eh$pcz)) <= renderDistanceChunks
+                && Math.abs(ny - eh$pcy) <= eh$frameV
+                && CubicHooks.clientCube(eh$frameCubic, nx, ny, nz) == 0;
+        }
+        if (!missing) {
+            eh$cubeSince.remove(r);
+            return false;
+        }
+        Long since = eh$cubeSince.get(r);
+        if (since == null) {
+            eh$cubeSince.put(r, eh$now);
+            since = eh$now;
+        }
+        boolean wait = eh$now - since < EH_NEIGHBOR_WAIT_NS;
+        if (wait) {
+            RenderStats.deferred++;
+        } else {
+            eh$cubeSince.remove(r);
+        }
+        return wait;
+    }
+
     /** Ближайшие по ключу рендереры очереди в eh$pick: сначала видимые по расстоянию, потом остальные */
     @Unique
     private int eh$pickNearest(List<WorldRenderer> queue, EntityLivingBase viewer) {
@@ -273,6 +340,20 @@ public abstract class MixinRenderGlobal {
             // Соседний чанк ещё не пришёл: собрали бы сейчас и ещё раз после него
             if (!RenderStats.OLD_REBUILD && eh$columnWaits(renderer.posX >> 4, renderer.posZ >> 4)) {
                 continue;
+            }
+            if (eh$frameCubic != null) {
+                // C5: куб не пришёл — «не загружено», не воздух: не рисуем и не собираем
+                int cx = renderer.posX >> 4, cy = renderer.posY >> 4, cz = renderer.posZ >> 4;
+                if (CubicHooks.clientCube(eh$frameCubic, cx, cy, cz) == 0) {
+                    renderer.setDontDraw();
+                    renderer.needsUpdate = false;
+                    eh$cubeSince.remove(renderer);
+                    continue;
+                }
+                // Ближе 2 кубов соседей не ждём: дыра у камеры хуже лишней сборки
+                if (renderer.distanceToEntitySquared(viewer) > EH_NO_WAIT_SQ && eh$cubeWaits(renderer, cx, cy, cz)) {
+                    continue;
+                }
             }
             float key = renderer.distanceToEntitySquared(viewer);
             if (RenderStats.OLD_REBUILD) {
@@ -317,7 +398,7 @@ public abstract class MixinRenderGlobal {
     @Inject(method = "clipRenderersByFrustum", at = @At("HEAD"), require = 1, allow = 1)
     private void eh$prepareFogCull(ICamera camera, float partialTicks, CallbackInfo ci) {
         eh$fogCull = false;
-        eh$extendedFrame = theWorld != null && !eh$range().isVanilla() && mc.renderViewEntity != null;
+        eh$extendedFrame = eh$tall() && mc.renderViewEntity != null;
         if (!eh$extendedFrame) {
             return;
         }
@@ -396,6 +477,7 @@ public abstract class MixinRenderGlobal {
     @Unique
     private void eh$countHoles(ICamera camera) {
         HeightRange range = eh$range();
+        Object cubic = eh$cubic();
         EntityLivingBase view = mc.renderViewEntity;
         float far = renderDistanceChunks * 16.0F;
         int holes = 0;
@@ -406,6 +488,14 @@ public abstract class MixinRenderGlobal {
             }
             float d = (float) Math.sqrt(r.distanceToEntitySquared(view));
             if (d > far || !camera.isBoundingBoxInFrustum(r.rendererBoundingBox)) {
+                continue;
+            }
+            if (cubic != null) {
+                // C5: дыра — пришедший непустой куб без геометрии
+                if (CubicHooks.clientCube(cubic, r.posX >> 4, r.posY >> 4, r.posZ >> 4) == 2) {
+                    holes++;
+                    nearest = Math.min(nearest, d);
+                }
                 continue;
             }
             Chunk c = theWorld.getChunkFromChunkCoords(r.posX >> 4, r.posZ >> 4);
@@ -431,19 +521,32 @@ public abstract class MixinRenderGlobal {
         require = 2,
         allow = 2)
     private int eh$limitRenderDistance(GameSettings settings) {
-        return RenderDistanceLimit.clamp(theWorld != null && !eh$range().isVanilla(), settings.renderDistanceChunks);
+        return RenderDistanceLimit.clamp(eh$tall(), settings.renderDistanceChunks);
     }
 
-    /** Рядов в окне: 2 * дальность + 1, не меньше ванильных 16 и не больше секций мира */
+    /** C5: вертикальная дальность кубического мира — не больше дальности сервера */
+    @Unique
+    private int eh$cubicV() {
+        return Math.max(1, Math.min(renderDistanceChunks, CubicHooks.clientVertical(eh$cubic())));
+    }
+
+    /** Рядов в окне: 2 * дальность + 1, не меньше ванильных 16 и не больше секций мира; кубы — 2V + 1 */
     @Unique
     private int eh$windowTall(int renderDistance) {
+        if (eh$cubic() != null) {
+            return Math.min(EH_MAX_TALL, 2 * eh$cubicV() + 1);
+        }
         return Math.min(eh$range().sectionCount(), Math.max(16, 2 * renderDistance + 1));
     }
+
+    /** C5: первая секция окна рендера по высоте (для отсечения пометок вне окна) */
+    @Unique
+    private int eh$windowBase;
 
     @Inject(method = "loadRenderers", at = @At("HEAD"), require = 1, allow = 1)
     private void eh$ensureCapacity(CallbackInfo ci) {
         // Блок списков — под самое высокое окно, чтобы смена дальности не выделяла заново
-        int tall = Math.min(eh$range().sectionCount(), EH_MAX_TALL);
+        int tall = eh$cubic() != null ? EH_MAX_TALL : Math.min(eh$range().sectionCount(), EH_MAX_TALL);
         if (theWorld == null || tall <= eh$allocatedTall) {
             return;
         }
@@ -469,7 +572,7 @@ public abstract class MixinRenderGlobal {
         require = 1,
         allow = 1)
     private void eh$setTall(RenderGlobal self, int value) {
-        renderChunksTall = theWorld == null || eh$range().isVanilla() ? value : eh$windowTall(renderDistanceChunks);
+        renderChunksTall = !eh$tall() ? value : eh$windowTall(renderDistanceChunks);
     }
 
     /** new WorldRenderer(..., row * 16, ...): ряды начинаются с minY */
@@ -479,7 +582,7 @@ public abstract class MixinRenderGlobal {
         require = 1,
         allow = 1)
     private WorldRenderer eh$newRenderer(World world, List tileEntities, int x, int y, int z, int glList) {
-        return new WorldRenderer(world, tileEntities, x, y + eh$range().minY, z, glList);
+        return new WorldRenderer(world, tileEntities, x, y + (eh$cubic() != null ? 0 : eh$range().minY), z, glList);
     }
 
     /** Как в ванили по x и z; по высоте — окно вокруг секции камеры, прижатое к границам мира */
@@ -487,7 +590,8 @@ public abstract class MixinRenderGlobal {
     @SuppressWarnings("unchecked")
     private void eh$markRenderersForNewPosition(int x, int y, int z, CallbackInfo ci) {
         HeightRange range = eh$range();
-        if (range.isVanilla()) {
+        Object cubic = eh$cubic();
+        if (range.isVanilla() && cubic == null) {
             return;
         }
         ci.cancel();
@@ -499,7 +603,13 @@ public abstract class MixinRenderGlobal {
         int half = l / 2;
         int tall = renderChunksTall;
         int base = Math.floorDiv(y, 16) - tall / 2;
-        base = Math.max(range.minSection(), Math.min(base, range.maxSection() - tall + 1));
+        if (cubic != null) {
+            // C5: окно не прижимается к границам — только к пределу Y кубического мира
+            base = Math.max(CubicHooks.minCubeY(cubic), Math.min(base, CubicHooks.maxCubeYExcl(cubic) - tall));
+        } else {
+            base = Math.max(range.minSection(), Math.min(base, range.maxSection() - tall + 1));
+        }
+        eh$windowBase = base;
         for (int j1 = 0; j1 < renderChunksWide; ++j1) {
             int k1 = j1 * 16;
             int l1 = k1 + half - x;
@@ -540,7 +650,8 @@ public abstract class MixinRenderGlobal {
     @SuppressWarnings("unchecked")
     private void eh$markBlocksForUpdate(int x1, int y1, int z1, int x2, int y2, int z2, CallbackInfo ci) {
         HeightRange range = eh$range();
-        if (range.isVanilla() || worldRenderers == null) {
+        Object cubic = eh$cubic();
+        if (range.isVanilla() && cubic == null || worldRenderers == null) {
             return;
         }
         ci.cancel();
@@ -548,8 +659,15 @@ public abstract class MixinRenderGlobal {
         int bz1 = MathHelper.bucketInt(z1, 16);
         int bx2 = MathHelper.bucketInt(x2, 16);
         int bz2 = MathHelper.bucketInt(z2, 16);
-        int s1 = Math.max(MathHelper.bucketInt(y1, 16), range.minSection());
-        int s2 = Math.min(MathHelper.bucketInt(y2, 16), range.maxSection());
+        int s1, s2;
+        if (cubic != null) {
+            // C5: только секции окна рендера (диапазон пометки бывает огромным)
+            s1 = Math.max(MathHelper.bucketInt(y1, 16), eh$windowBase);
+            s2 = Math.min(MathHelper.bucketInt(y2, 16), eh$windowBase + renderChunksTall - 1);
+        } else {
+            s1 = Math.max(MathHelper.bucketInt(y1, 16), range.minSection());
+            s2 = Math.min(MathHelper.bucketInt(y2, 16), range.maxSection());
+        }
         // Стенд: столбец целиком — пришёл чанк, иначе — изменение блока или света
         boolean column = y2 - y1 > 64;
         if (column) {

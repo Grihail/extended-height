@@ -549,6 +549,8 @@ public final class CubicLight implements CubePipeline.SkyView {
         }
         if (changed) {
             cube.dirty = true;
+            // C5: свет изменился — игрокам, у которых этот куб есть, он уйдёт заново
+            w.players.cubeChanged(cube);
         }
     }
 

@@ -14,6 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.core.YBounds;
 
 /** Чанк Distant Horizons: диапазон расширенного мира вместо зашитых 0…256 (секция index — minY + index * 16) */
 @Pseudo
@@ -33,8 +34,17 @@ public abstract class MixinDhChunkWrapper {
         return range.isVanilla() ? null : range;
     }
 
+    /** C5: колонка кубического мира — для DH пустая (высота 0): LOD окна 0…255 был бы ложным */
+    private static boolean eh$cubic(Chunk chunk) {
+        return chunk != null && chunk.worldObj != null && YBounds.isCubic(chunk.worldObj);
+    }
+
     @Inject(method = "getHeight(Lnet/minecraft/world/chunk/Chunk;)I", at = @At("HEAD"), cancellable = true, require = 1)
     private static void eh$height(Chunk chunk, CallbackInfoReturnable<Integer> cir) {
+        if (eh$cubic(chunk)) {
+            cir.setReturnValue(0);
+            return;
+        }
         HeightRange range = eh$extended(chunk);
         if (range != null) {
             cir.setReturnValue(range.sectionCount() * 16);
@@ -47,6 +57,10 @@ public abstract class MixinDhChunkWrapper {
         cancellable = true,
         require = 1)
     private static void eh$minY(Chunk chunk, CallbackInfoReturnable<Integer> cir) {
+        if (eh$cubic(chunk)) {
+            cir.setReturnValue(0);
+            return;
+        }
         HeightRange range = eh$extended(chunk);
         if (range != null) {
             cir.setReturnValue(range.minY);
@@ -59,6 +73,10 @@ public abstract class MixinDhChunkWrapper {
         cancellable = true,
         require = 1)
     private static void eh$maxY(Chunk chunk, CallbackInfoReturnable<Integer> cir) {
+        if (eh$cubic(chunk)) {
+            cir.setReturnValue(0);
+            return;
+        }
         HeightRange range = eh$extended(chunk);
         if (range != null) {
             cir.setReturnValue(range.maxYExclusive());
