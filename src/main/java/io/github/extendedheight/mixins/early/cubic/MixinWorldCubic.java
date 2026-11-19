@@ -4,6 +4,7 @@ import net.minecraft.block.Block;
 import net.minecraft.entity.Entity;
 import net.minecraft.world.EnumSkyBlock;
 import net.minecraft.world.World;
+import net.minecraft.world.chunk.Chunk;
 
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -14,6 +15,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import com.llamalad7.mixinextras.sugar.Local;
 
+import io.github.extendedheight.core.ICubicChunk;
 import io.github.extendedheight.core.ICubicWorld;
 import io.github.extendedheight.core.cubic.CubicHooks;
 
@@ -91,6 +93,71 @@ public abstract class MixinWorldCubic {
                 cir.setReturnValue(y);
             }
         }
+    }
+
+    /** C6: изменение блока уходит игрокам и в колонке без чужого populate окна (куб решает сам, кому слать) */
+    @Redirect(
+        method = "markAndNotifyBlock",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/chunk/Chunk;func_150802_k()Z", remap = true),
+        remap = false,
+        require = 1,
+        allow = 1)
+    private boolean eh$cubeSendable(Chunk chunk) {
+        return ((ICubicChunk) chunk).eh$cubic() != null || chunk.func_150802_k();
+    }
+
+    /** C6: то же для смены meta */
+    @Redirect(
+        method = "setBlockMetadataWithNotify",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/chunk/Chunk;func_150802_k()Z"),
+        require = 1,
+        allow = 1)
+    private boolean eh$cubeSendableMeta(Chunk chunk) {
+        return ((ICubicChunk) chunk).eh$cubic() != null || chunk.func_150802_k();
+    }
+
+    /** C6: соседу в незагруженном кубе обновление не шлётся — его не тянем с диска (как воздух) */
+    @Redirect(
+        method = "notifyBlockOfNeighborChange",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/World;getBlock(III)Lnet/minecraft/block/Block;"),
+        require = 1,
+        allow = 1)
+    private Block eh$neighborNoLoad(World self, int x, int y, int z) {
+        Object cubic = ((ICubicWorld) self).eh$cubic();
+        return cubic == null ? self.getBlock(x, y, z) : CubicHooks.collisionBlock(cubic, self, x, y, z);
+    }
+
+    /** C6: биом точки — ваниль спрашивает блок на y = 0 («колонка загружена?»); в кубическом мире — колонку */
+    @Redirect(
+        method = "getBiomeGenForCoordsBody",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/World;blockExists(III)Z"),
+        require = 1,
+        allow = 1)
+    private boolean eh$biomeColumn(World self, int x, int y, int z) {
+        Object cubic = ((ICubicWorld) self).eh$cubic();
+        return cubic == null ? self.blockExists(x, y, z) : CubicHooks.columnLoaded(cubic, x, z);
+    }
+
+    /** C6: сущность встаёт в список куба, только если куб готов; иначе ждёт (без синхронной генерации) */
+    @Redirect(
+        method = "updateEntityWithOptionalForce",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/World;chunkExists(II)Z", ordinal = 1),
+        require = 1,
+        allow = 1)
+    private boolean eh$entityCubeReady(World self, int cx, int cz, @Local(argsOnly = true) Entity entity) {
+        Object cubic = ((ICubicWorld) self).eh$cubic();
+        return cubic == null ? chunkExists(cx, cz) : CubicHooks.entityCubeReady(cubic, entity, false);
+    }
+
+    /** C6: спавн (не принудительный) — только в загруженный или записанный куб */
+    @Redirect(
+        method = "spawnEntityInWorld",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/World;chunkExists(II)Z"),
+        require = 1,
+        allow = 1)
+    private boolean eh$spawnCubeReady(World self, int cx, int cz, @Local(argsOnly = true) Entity entity) {
+        Object cubic = ((ICubicWorld) self).eh$cubic();
+        return cubic == null ? chunkExists(cx, cz) : CubicHooks.entityCubeReady(cubic, entity, true);
     }
 
     /** Ваниль проверяет чанки ±32 на y = 0; в кубическом мире — кубы ±1 вокруг сущности */

@@ -16,7 +16,6 @@ import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.core.EhMath;
 
 /** Мобы ниже 0 стояли: (int)-касты в PathNavigate заменены на floor в расширенных мирах */
@@ -32,7 +31,7 @@ public abstract class MixinPathNavigate {
 
     @Inject(method = "getPathableYPos", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void eh$pathableYPos(CallbackInfoReturnable<Integer> cir) {
-        if (!ExtendedHeight.isExtended(worldObj)) {
+        if (!io.github.extendedheight.core.YBounds.isTall(worldObj)) {
             return;
         }
         AxisAlignedBB box = theEntity.boundingBox;
@@ -62,7 +61,7 @@ public abstract class MixinPathNavigate {
         allow = 1)
     private double eh$sunnyPathMinY(AxisAlignedBB box) {
         double minY = box.minY;
-        if (!ExtendedHeight.isExtended(worldObj)) {
+        if (!io.github.extendedheight.core.YBounds.isTall(worldObj)) {
             return minY;
         }
         return Math.floor(minY + 0.5D) - 0.5D;

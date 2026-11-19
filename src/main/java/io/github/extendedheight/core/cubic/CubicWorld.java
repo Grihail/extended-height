@@ -10,7 +10,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicLong;
 
 import net.minecraft.block.Block;
@@ -86,6 +85,14 @@ public final class CubicWorld {
     public final CubicLight light = new CubicLight(this);
     /** C5: отправка кубов игрокам */
     public final PlayerCubeMap players = new PlayerCubeMap(this);
+    /** C6: случайные тики, погода, ожидание тиков у края */
+    public final CubicTicks updates = new CubicTicks(this);
+    /** C6: спавн мобов по кубам */
+    public final CubicSpawner spawner = new CubicSpawner(this);
+    /** C6: тикеты загрузчиков */
+    public final CubicTickets tickets = new CubicTickets(this);
+    /** C6: запланированные тики по кубам */
+    final TickIndex tickIndex = new TickIndex();
     /** C5: вставок кубов в мир с запуска (игроку есть что слать) */
     long insertions;
     private ICubicGenerator generator;
@@ -117,6 +124,12 @@ public final class CubicWorld {
     public long unloaded;
     public long cubesSaved;
     public long entityGenerates;
+    /** C6: сущность в несгенерированном кубе ждёт его без генерации */
+    public long entityDefers;
+    /** C6: спавн сущности в незагруженный куб отклонён */
+    public long spawnRefused;
+    /** C6: кубы, сгенерированные для точки появления игрока */
+    public long spawnPointGenerates;
     /** Кубы, которые главный поток ждал от конвейера (запасной путь) */
     public long syncGenerates;
     public long syncGenNanos;
@@ -722,51 +735,59 @@ public final class CubicWorld {
         }
     }
 
-    /** Запланированные тики куба по очередям мира (перебор всех тиков; индекс по кубам — C6) */
+    /** Запланированные тики куба по индексу (C6); на выгрузке снимаются с мира */
     private NBTTagList ticksOf(Cube cube, boolean remove) {
         WorldServerTicksAccessor acc = (WorldServerTicksAccessor) world;
-        TreeSet tree = acc.eh$tickTree();
-        List thisTick = acc.eh$ticksThisTick();
-        if ((tree == null || tree.isEmpty()) && (thisTick == null || thisTick.isEmpty())) {
+        List<NextTickListEntry> list = tickIndex
+            .take(cube.cx, cube.cy, cube.cz, acc.eh$tickTree(), acc.eh$tickSet(), acc.eh$ticksThisTick(), remove);
+        if (list == null) {
             return null;
         }
-        Set hash = acc.eh$tickSet();
-        int x0 = cube.cx << 4, y0 = cube.cy << 4, z0 = cube.cz << 4;
         long now = world.getTotalWorldTime();
-        NBTTagList out = null;
-        for (int pass = 0; pass < 2; pass++) {
-            Iterator it = pass == 0 ? (tree == null ? null : tree.iterator())
-                : (thisTick == null ? null : thisTick.iterator());
-            if (it == null) {
-                continue;
-            }
-            while (it.hasNext()) {
-                NextTickListEntry e = (NextTickListEntry) it.next();
-                if (e.xCoord < x0 || e.xCoord >= x0 + 16
-                    || e.yCoord < y0
-                    || e.yCoord >= y0 + 16
-                    || e.zCoord < z0
-                    || e.zCoord >= z0 + 16) {
-                    continue;
-                }
-                if (remove) {
-                    hash.remove(e);
-                    it.remove();
-                }
-                NBTTagCompound t = new NBTTagCompound();
-                t.setInteger("i", Block.getIdFromBlock(e.func_151351_a()));
-                t.setInteger("x", e.xCoord);
-                t.setInteger("y", e.yCoord);
-                t.setInteger("z", e.zCoord);
-                t.setInteger("t", (int) (e.scheduledTime - now));
-                t.setInteger("p", e.priority);
-                if (out == null) {
-                    out = new NBTTagList();
-                }
-                out.appendTag(t);
-            }
+        NBTTagList out = new NBTTagList();
+        for (NextTickListEntry e : list) {
+            NBTTagCompound t = new NBTTagCompound();
+            t.setInteger("i", Block.getIdFromBlock(e.func_151351_a()));
+            t.setInteger("x", e.xCoord);
+            t.setInteger("y", e.yCoord);
+            t.setInteger("z", e.zCoord);
+            t.setInteger("t", (int) (e.scheduledTime - now));
+            t.setInteger("p", e.priority);
+            out.appendTag(t);
         }
         return out;
+    }
+
+    /** Стенд: живые тики куба по индексу, без снятия; -1 — нет */
+    public int benchCubeTicks(int cx, int cy, int cz) {
+        WorldServerTicksAccessor acc = (WorldServerTicksAccessor) world;
+        List<NextTickListEntry> l = tickIndex
+            .take(cx, cy, cz, acc.eh$tickTree(), acc.eh$tickSet(), acc.eh$ticksThisTick(), false);
+        return l == null ? -1 : l.size();
+    }
+
+    /** C6: тик встал в очередь мира */
+    void tickAdded(NextTickListEntry e) {
+        tickIndex.add(e, ((WorldServerTicksAccessor) world).eh$tickTree());
+    }
+
+    /** C6: тик снят с очереди мира перед исполнением */
+    void tickRemoved(NextTickListEntry e) {
+        tickIndex.remove(e);
+    }
+
+    /** C6: тик у края загруженного ждёт: обратно в очередь через delay тиков */
+    void requeueTick(NextTickListEntry old, int delay) {
+        WorldServerTicksAccessor acc = (WorldServerTicksAccessor) world;
+        NextTickListEntry e = new NextTickListEntry(old.xCoord, old.yCoord, old.zCoord, old.func_151351_a());
+        e.setScheduledTime(world.getTotalWorldTime() + delay);
+        e.setPriority(old.priority);
+        if (acc.eh$tickSet()
+            .add(e)) {
+            acc.eh$tickTree()
+                .add(e);
+            tickAdded(e);
+        }
     }
 
     /** Выгрузка куба: запись, сущности и тайлы снимаются с мира; куб с игроком без force не выгружается */
@@ -793,10 +814,8 @@ public final class CubicWorld {
                 break;
             }
         }
-        WorldServerTicksAccessor acc = (WorldServerTicksAccessor) world;
-        boolean worldTicks = acc.eh$tickTree() != null && !acc.eh$tickTree()
-            .isEmpty();
-        if (cube.dirty || leaving != null || hasTiles || worldTicks || cube.masksStale) {
+        boolean cubeTicks = tickIndex.has(cube.cx, cube.cy, cube.cz);
+        if (cube.dirty || leaving != null || hasTiles || cubeTicks || cube.masksStale) {
             saveCube(col, cube, true);
         }
         if (leaving != null) {
@@ -896,12 +915,14 @@ public final class CubicWorld {
         int cy = MathHelper.floor_double(e.posY / 16.0D);
         cy = Math.max(minCubeY, Math.min(maxCubeYExcl - 1, cy));
         Cube cube = col.get(cy);
-        if (cube == null) {
+        if (cube == null && col.generated.contains(cy)) {
             cube = loadFromDisk(col, cy);
-            if (cube == null) {
-                entityGenerates++;
-                cube = generate(col, cy);
-            }
+        }
+        if (cube == null) {
+            // C6: куб не сгенерирован — сущность ждёт его вне списков кубов, главный поток не генерирует
+            entityDefers++;
+            e.addedToChunk = false;
+            return;
         }
         int ecx = MathHelper.floor_double(e.posX / 16.0D), ecz = MathHelper.floor_double(e.posZ / 16.0D);
         if (ecx != col.cx || ecz != col.cz) {
@@ -913,6 +934,62 @@ public final class CubicWorld {
         e.chunkCoordY = cy;
         e.chunkCoordZ = col.cz;
         cube.entityList.add(e);
+    }
+
+    /** C6: точка появления — над верхним непрозрачным блоком сгенерированной земли; MIN_VALUE — ванильный путь */
+    int spawnTopY(int x, int z) {
+        CubicColumn col = column(x >> 4, z >> 4);
+        int lx = x & 15, lz = z & 15;
+        int start = light.tops(col)[lz << 4 | lx];
+        if (start == SurfaceIndex.NONE) {
+            return Integer.MIN_VALUE;
+        }
+        // Сверху вниз по кубам: земля под подсказкой генерируется здесь же (редко: появление игрока)
+        for (int cy = start; cy > start - 32 && cy >= minCubeY; cy--) {
+            Cube c = col.get(cy);
+            if (c == null && col.generated.contains(cy)) {
+                c = loadFromDisk(col, cy);
+            }
+            if (c == null) {
+                if (Thread.currentThread() != mainThread) {
+                    return Integer.MIN_VALUE;
+                }
+                spawnPointGenerates++;
+                c = provideCube(col, cy);
+            }
+            ExtendedBlockStorage ebs = c == null ? null : c.storage();
+            if (ebs == null) {
+                continue;
+            }
+            for (int y = 15; y >= 0; y--) {
+                if (ebs.getBlockByExtId(lx, y, lz)
+                    .getLightOpacity() > 0) {
+                    return (cy << 4) + y + 1;
+                }
+            }
+        }
+        return Integer.MIN_VALUE;
+    }
+
+    /** C6: куб сущности готов (загружен или поднят с диска); иначе она ждёт, а спавн отклоняется */
+    boolean entityCubeReady(int cx, int cy, int cz, boolean spawning) {
+        if (!isValidCubeY(cy)) {
+            cy = Math.max(minCubeY, Math.min(maxCubeYExcl - 1, cy));
+        }
+        CubicColumn col = peekColumn(cx, cz);
+        if (col == null) {
+            if (spawning) {
+                spawnRefused++;
+            }
+            return false;
+        }
+        if (col.get(cy) != null || col.generated.contains(cy) && loadFromDisk(col, cy) != null) {
+            return true;
+        }
+        if (spawning) {
+            spawnRefused++;
+        }
+        return false;
     }
 
     void removeEntity(CubicColumn col, Entity e, int cy) {
@@ -967,11 +1044,7 @@ public final class CubicWorld {
         }
         long t0 = System.nanoTime();
         ticks++;
-        int h = benchH > 0 ? benchH
-            : MinecraftServer.getServer() == null ? 8
-                : MinecraftServer.getServer()
-                    .getConfigurationManager()
-                    .getViewDistance();
+        int h = viewH();
         List<double[]> focus = focus(h);
         int v = 0;
         for (double[] f : focus) {
@@ -999,6 +1072,7 @@ public final class CubicWorld {
             pregen(focus, h);
         }
         populateWindows();
+        tickets.tick(System.nanoTime() + LOAD_BUDGET_NANOS / 2);
         light.tick();
         if (p != null) {
             // Упреждение по скорости: запас графа впереди не отпускается
@@ -1018,6 +1092,25 @@ public final class CubicWorld {
         long dt = System.nanoTime() - t0;
         tickNanos += dt;
         maxTickNanos = Math.max(maxTickNanos, dt);
+    }
+
+    /** Горизонтальная дальность: стенд или view-distance сервера */
+    int viewH() {
+        return benchH > 0 ? benchH
+            : MinecraftServer.getServer() == null ? 8
+                : MinecraftServer.getServer()
+                    .getConfigurationManager()
+                    .getViewDistance();
+    }
+
+    /** C6: замена ванильных случайных тиков и погоды */
+    void tickBlocks() {
+        updates.tick(viewH());
+    }
+
+    /** C6: замена ванильного спавна мобов */
+    int spawnMobs(boolean hostile, boolean peaceful, boolean animals) {
+        return spawner.spawn(hostile, peaceful, animals, viewH());
     }
 
     /** Точки интереса: x, y, z, скорость, взгляд, V и окно (1 — игрок: окно 0…15 грузится целиком, C5) */
@@ -1102,6 +1195,9 @@ public final class CubicWorld {
                     return;
                 }
             }
+            if (f[10] != 0 && !loadLead(f, h, v, pcx, pcy, pcz, deadline)) {
+                return;
+            }
             if (f[10] != 0 && PlayerCubeMap.touchesWindow(pcy, v)) {
                 // C5: коробка игрока задевает окно 0…15 — колонки квадрата грузят его целиком (иначе нет populate)
                 for (int i = 0; i < offs.length; i += 3) {
@@ -1116,6 +1212,52 @@ public final class CubicWorld {
                 }
             }
         }
+    }
+
+    /** C6: куб для тикета — тот же путь, что у коробки игроков */
+    boolean ensureCubeFor(int cx, int cy, int cz, long deadline) {
+        return ensureCube(cx, cy, cz, deadline);
+    }
+
+    /** C6: слои впереди по движению игрока (до LEAD по каждой оси); false — бюджет кончился */
+    private boolean loadLead(double[] f, int h, int v, int pcx, int pcy, int pcz, long deadline) {
+        int x0 = pcx - h - PlayerCubeMap.leadLo(f[3]), x1 = pcx + h + PlayerCubeMap.leadHi(f[3]);
+        int y0 = pcy - v - PlayerCubeMap.leadLo(f[4]), y1 = pcy + v + PlayerCubeMap.leadHi(f[4]);
+        int z0 = pcz - h - PlayerCubeMap.leadLo(f[5]), z1 = pcz + h + PlayerCubeMap.leadHi(f[5]);
+        if (x1 - x0 == 2 * h && y1 - y0 == 2 * v && z1 - z0 == 2 * h) {
+            return true;
+        }
+        if (PlayerCubeMap.touchesWindow(pcy, v) && (x1 - x0 > 2 * h || z1 - z0 > 2 * h)) {
+            // Колонки впереди грузят и окно 0…15: иначе populate края и отправка окна ждут шага
+            for (int x = x0; x <= x1; x++) {
+                for (int z = z0; z <= z1; z++) {
+                    if (Math.abs(x - pcx) <= h && Math.abs(z - pcz) <= h) {
+                        continue;
+                    }
+                    for (int cy = 0; cy < 16; cy++) {
+                        if (!ensureCube(x, cy, z, deadline)) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        // Ближний слой раньше дальнего
+        for (int layer = 1; layer <= 2 * PlayerCubeMap.LEAD; layer++) {
+            for (int x = x0; x <= x1; x++) {
+                for (int z = z0; z <= z1; z++) {
+                    for (int y = y0; y <= y1; y++) {
+                        int out = Math.max(
+                            Math.max(Math.max(x - pcx - h, pcx - h - x), Math.max(z - pcz - h, pcz - h - z)),
+                            Math.max(y - pcy - v, pcy - v - y));
+                        if (out == layer && !ensureCube(x, y, z, deadline)) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        return true;
     }
 
     /** Куб в мир: загруженный — пропуск; готовый из конвейера, с диска, иначе заказ; false — бюджет кончился */
@@ -1294,7 +1436,7 @@ public final class CubicWorld {
                 continue;
             }
             for (Cube cube : col.cubeList()) {
-                if (near(focus, cube, h, v)) {
+                if (near(focus, cube, h, v) || tickets.holds(cube)) {
                     continue;
                 }
                 if (unloadCube(col, cube, false)) {
@@ -1314,11 +1456,18 @@ public final class CubicWorld {
             int pcx = MathHelper.floor_double(p[0]) >> 4;
             int pcy = MathHelper.floor_double(p[1]) >> 4;
             int pcz = MathHelper.floor_double(p[2]) >> 4;
-            if (Math.abs(cube.cx - pcx) > h || Math.abs(cube.cz - pcz) > h) {
+            boolean player = p.length > 10 && p[10] != 0;
+            // C6: у игрока слои впереди по движению тоже держатся
+            int dx = cube.cx - pcx, dz = cube.cz - pcz, dy = cube.cy - pcy;
+            if (dx < -h - (player ? PlayerCubeMap.leadLo(p[3]) : 0)
+                || dx > h + (player ? PlayerCubeMap.leadHi(p[3]) : 0)
+                || dz < -h - (player ? PlayerCubeMap.leadLo(p[5]) : 0)
+                || dz > h + (player ? PlayerCubeMap.leadHi(p[5]) : 0)) {
                 continue;
             }
             int pv = p.length > 9 ? (int) p[9] + 1 : v;
-            if (Math.abs(cube.cy - pcy) <= pv) {
+            if (dy >= -pv - (player ? PlayerCubeMap.leadLo(p[4]) : 0)
+                && dy <= pv + (player ? PlayerCubeMap.leadHi(p[4]) : 0)) {
                 return true;
             }
             if (p.length > 10 && p[10] != 0 && cube.cy >= 0 && cube.cy < 16 && PlayerCubeMap.touchesWindow(pcy, pv)) {
@@ -1362,6 +1511,16 @@ public final class CubicWorld {
             + offThreadReads.get()
             + ", entityGenerates "
             + entityGenerates
+            + ", entityDefers "
+            + entityDefers
+            + ", spawnRefused "
+            + spawnRefused
+            + ", spawnPointGenerates "
+            + spawnPointGenerates
+            + ", tickIndex "
+            + tickIndex.size()
+            + "/"
+            + tickIndex.cubes()
             + ", syncGenerates "
             + syncGenerates
             + ", requested "
@@ -1374,6 +1533,12 @@ public final class CubicWorld {
             + windowDrops
             + "; light: "
             + light.stats()
+            + "; ticks: "
+            + updates.stats()
+            + "; spawn: "
+            + spawner.stats()
+            + "; tickets: "
+            + tickets.stats()
             + "; players: "
             + players.stats()
             + (pipeline == null ? "" : "; pipeline: " + pipeline.stats());

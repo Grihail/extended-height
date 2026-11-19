@@ -66,4 +66,15 @@ public final class CubicAccess {
         CubicWorld cw = of(world);
         return cw == null ? isCubeLoaded(world, cx, cy, cz) : cw.loadCube(cx, cy, cz) != null;
     }
+
+    /** C6: верх непрозрачного столбика сервера по индексу (+1); колонка не загружена — MIN_VALUE */
+    public static int surfaceTop(World world, int x, int z) {
+        CubicWorld cw = of(world);
+        CubicColumn col = cw == null ? null : cw.peekColumn(x >> 4, z >> 4);
+        if (col == null) {
+            return Integer.MIN_VALUE;
+        }
+        int t = cw.light.topY(col, x & 15, z & 15);
+        return t == SurfaceIndex.NONE ? Integer.MIN_VALUE : t + 1;
+    }
 }

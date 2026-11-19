@@ -131,6 +131,10 @@ public final class SelfTest {
             CubicLightTests.preInit();
             return;
         }
+        if ("cubic-world".equals(phase)) {
+            CubicTickTests.preInit();
+            return;
+        }
         if (!"write".equals(phase) && !"verify".equals(phase)) {
             return;
         }
@@ -254,6 +258,9 @@ public final class SelfTest {
                 break;
             case "cubic-light":
                 new CubicLightTests(this, server).run();
+                break;
+            case "cubic-world":
+                new CubicTickTests(this, server).run();
                 break;
             case "write":
                 editOverworld();

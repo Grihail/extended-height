@@ -31,6 +31,8 @@ public final class ClientCubicWorld {
     private final HashMap<Long, CubicColumn> columns = new HashMap<>();
     /** Последняя найденная колонка */
     private CubicColumn lastCol;
+    /** Кубы-секции для Angelica; null — рендер ванильный */
+    public CubeRenderTracker renderTracker;
 
     // ---- счётчики (главный поток клиента) ----
     public long cubesReceived, cubesReplaced, cubesUnloaded, columnsReceived, columnsUnloaded, blockChanges,
@@ -227,6 +229,9 @@ public final class ClientCubicWorld {
         }
         for (Cube c : col.cubeList()) {
             col.remove(c);
+            if (renderTracker != null) {
+                renderTracker.cubeUnloaded(c.cx, c.cy, c.cz);
+            }
         }
         long key = ChunkCoordIntPair.chunkXZ2Int(col.cx, col.cz);
         if (columns.get(key) == col) {
@@ -248,6 +253,8 @@ public final class ClientCubicWorld {
         c.setState(CubeState.LOADED);
         if (col.get(cy) != null) {
             cubesReplaced++;
+        } else if (renderTracker != null) {
+            renderTracker.cubeLoaded(col.cx, cy, col.cz);
         }
         col.put(c);
         cubesReceived++;
@@ -262,6 +269,9 @@ public final class ClientCubicWorld {
         }
         col.remove(c);
         c.setState(CubeState.STORED);
+        if (renderTracker != null) {
+            renderTracker.cubeUnloaded(col.cx, cy, col.cz);
+        }
         cubesUnloaded++;
         return true;
     }

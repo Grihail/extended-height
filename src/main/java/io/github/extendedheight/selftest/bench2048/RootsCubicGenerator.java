@@ -25,6 +25,8 @@ import io.github.extendedheight.api.gen.ICubicGenerator;
 /** Мир «корни∞» (4264): рельеф и украшение «корней» по кубам, без пределов вниз; выше y = 1024 — воздух */
 public class RootsCubicGenerator implements IChunkProvider, ICubicGenerator {
 
+    /** C6: мобы по биому (сценарий спавна); по умолчанию нет, как в «корнях 2048» */
+    public static volatile boolean spawnMobs;
     /** Первый пустой куб сверху: y = 1024 */
     public static final int TOP_CUBE_EXCL = 1024 >> 4;
 
@@ -198,7 +200,9 @@ public class RootsCubicGenerator implements IChunkProvider, ICubicGenerator {
     @Override
     @SuppressWarnings("rawtypes")
     public List getPossibleCreatures(EnumCreatureType type, int x, int y, int z) {
-        return Collections.emptyList();
+        // C6: мобы стенда — по биому, только если включены (сценарий спавна); иначе пусто, как у «корней 2048»
+        return spawnMobs ? world.getBiomeGenForCoords(x, z)
+            .getSpawnableList(type) : Collections.emptyList();
     }
 
     @Override

@@ -21,6 +21,10 @@ public abstract class MixinLivingUnloadedChunkY {
         allow = 1)
     private double eh$bottom(double zero) {
         World world = ((Entity) (Object) this).worldObj;
+        if (world != null && io.github.extendedheight.core.YBounds.isCubic(world)) {
+            // C6: кубический мир — предел Y мира
+            return io.github.extendedheight.core.YBounds.minY(world);
+        }
         return world != null && ExtendedHeight.isExtended(world) ? ExtendedHeight.getMinY(world) : zero;
     }
 }

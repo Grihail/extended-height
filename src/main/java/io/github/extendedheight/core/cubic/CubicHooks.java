@@ -64,15 +64,12 @@ public final class CubicHooks {
         return ((CubicWorld) cw).peekColumn(x >> 4, z >> 4) != null;
     }
 
-    /** Сервер: y над верхним непрозрачным блоком столбика (точно в загруженном кубе); MIN_VALUE — ванильный путь */
+    /** Сервер: y над верхним непрозрачным блоком сгенерированной земли (C6); MIN_VALUE — ванильный путь */
     public static int topSolid(Object cw, int x, int z) {
         if (!(cw instanceof CubicWorld)) {
             return Integer.MIN_VALUE;
         }
-        CubicWorld w = (CubicWorld) cw;
-        CubicColumn col = w.column(x >> 4, z >> 4);
-        int t = col == null ? CubicLight.NONE : w.light.topY(col, x & 15, z & 15);
-        return t == CubicLight.NONE ? Integer.MIN_VALUE : t + 1;
+        return ((CubicWorld) cw).spawnTopY(x, z);
     }
 
     /** Блок для столкновений: сервер — без подгрузки, клиент — как getBlock (у клиента подгрузки нет) */
@@ -187,10 +184,11 @@ public final class CubicHooks {
         return sky ? Math.max(0, 15 - subtracted) : 0;
     }
 
-    /** C5, клиент: высота осадков столбика; Integer.MIN_VALUE — серверная колонка (ванильный путь) */
+    /** Высота осадков столбика: клиент — по верху неба (C5), сервер — по индексу и кубам (C6) */
     public static int precipitationHeight(Object col, int x, int z) {
         CubicColumn c = (CubicColumn) col;
-        return c.client == null ? Integer.MIN_VALUE : c.client.precipitationHeight(c, x & 15, z & 15);
+        return c.client == null ? c.world.updates.precipitationY(c, x & 15, z & 15, false)
+            : c.client.precipitationHeight(c, x & 15, z & 15);
     }
 
     /** World.updateLightByType: сервер — проверка клетки по правилу (true); клиент — ванильный путь (false) */
@@ -230,12 +228,14 @@ public final class CubicHooks {
         return c.client != null ? c.client.entityList(c, cy) : c.world.entityList(c, cy);
     }
 
-    /** Секция AABB-запроса: без зажима в 0…15, только в пределах Y мира */
+    /** Секция AABB-запроса: без зажима в 0…15; сервер — в пределах загруженных кубов колонки */
     public static int clampCubeY(Object col, int cy) {
         CubicColumn c = (CubicColumn) col;
-        int min = c.client != null ? c.client.minCubeY : c.world.minCubeY;
-        int max = c.client != null ? c.client.maxCubeYExcl : c.world.maxCubeYExcl;
-        return Math.max(min, Math.min(max - 1, cy));
+        if (c.client != null) {
+            return Math.max(c.client.minCubeY, Math.min(c.client.maxCubeYExcl - 1, cy));
+        }
+        // C6: только загруженные кубы колонки — огромная по высоте коробка не перебирает весь диапазон
+        return c.cubeCount() == 0 ? 0 : Math.max(c.minCy(), Math.min(c.maxCy(), cy));
     }
 
     // ---- C5: клиент (рендер, туман) ----
@@ -248,6 +248,12 @@ public final class CubicHooks {
         }
         return c.storage() == null || c.storage()
             .isEmpty() ? 1 : 2;
+    }
+
+    /** C6, клиент: хранилище куба или null (пустой или не пришёл) */
+    public static ExtendedBlockStorage clientStorage(Object cw, int cx, int cy, int cz) {
+        Cube c = ((ClientCubicWorld) cw).peekCube(cx, cy, cz);
+        return c == null ? null : c.storage();
     }
 
     public static int clientVertical(Object cw) {
@@ -320,6 +326,73 @@ public final class CubicHooks {
     /** PlayerManager.updatePlayerInstances: накопленные изменения блоков — игрокам */
     public static void flushBlockChanges(Object cw) {
         ((CubicWorld) cw).players.flushChanges();
+    }
+
+    // ---- C6: тики, спавн, сущности ----
+
+    /** WorldServer.func_147456_g кубического мира */
+    public static void tickBlocks(Object cw) {
+        ((CubicWorld) cw).tickBlocks();
+    }
+
+    /** SpawnerAnimals.findChunksForSpawning кубического мира */
+    public static int spawnMobs(Object cw, boolean hostile, boolean peaceful, boolean animals) {
+        return ((CubicWorld) cw).spawnMobs(hostile, peaceful, animals);
+    }
+
+    /** Тик встал в очередь мира */
+    public static void tickAdded(Object cw, net.minecraft.world.NextTickListEntry e) {
+        ((CubicWorld) cw).tickAdded(e);
+    }
+
+    /** Тик снят с очереди мира перед исполнением */
+    public static void tickRemoved(Object cw, net.minecraft.world.NextTickListEntry e) {
+        ((CubicWorld) cw).tickRemoved(e);
+    }
+
+    /** Кубы вокруг тика загружены; иначе тик ждёт в очереди */
+    public static boolean tickReady(Object cw, net.minecraft.world.NextTickListEntry e) {
+        return ((CubicWorld) cw).updates.tickReady(e);
+    }
+
+    /** Куб сущности готов: обновление — прицепить к кубу, спавн — разрешить */
+    public static boolean entityCubeReady(Object cw, Entity e, boolean spawning) {
+        if (cw instanceof ClientCubicWorld) {
+            return ((ClientCubicWorld) cw).peekColumn(
+                net.minecraft.util.MathHelper.floor_double(e.posX) >> 4,
+                net.minecraft.util.MathHelper.floor_double(e.posZ) >> 4) != null;
+        }
+        return ((CubicWorld) cw).entityCubeReady(
+            net.minecraft.util.MathHelper.floor_double(e.posX / 16.0D),
+            net.minecraft.util.MathHelper.floor_double(e.posY / 16.0D),
+            net.minecraft.util.MathHelper.floor_double(e.posZ / 16.0D),
+            spawning);
+    }
+
+    /** ChunkCache сервера: блок без подгрузки; незагруженный куб для поиска пути непроходим */
+    public static Block cacheBlock(Object col, int x, int y, int z) {
+        CubicColumn c = (CubicColumn) col;
+        if (!c.world.isValidCubeY(y >> 4)) {
+            return net.minecraft.init.Blocks.air;
+        }
+        Cube cube = c.get(y >> 4);
+        if (cube == null) {
+            return net.minecraft.init.Blocks.bedrock;
+        }
+        ExtendedBlockStorage ebs = cube.storage();
+        return ebs == null ? net.minecraft.init.Blocks.air : ebs.getBlockByExtId(x & 15, y & 15, z & 15);
+    }
+
+    /** ChunkCache сервера: meta без подгрузки */
+    public static int cacheMeta(Object col, int x, int y, int z) {
+        Cube cube = ((CubicColumn) col).get(y >> 4);
+        ExtendedBlockStorage ebs = cube == null ? null : cube.storage();
+        return ebs == null ? 0 : ebs.getExtBlockMetadata(x & 15, y & 15, z & 15);
+    }
+
+    /** ChunkCache сервера: тайл только загруженного куба */
+    public static boolean cacheCubeLoaded(Object col, int y) {
+        return ((CubicColumn) col).get(y >> 4) != null;
     }
 
     // ---- режим без подгрузки ----

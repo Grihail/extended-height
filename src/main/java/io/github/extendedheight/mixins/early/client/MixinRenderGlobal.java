@@ -30,6 +30,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.client.CubeRebuild;
 import io.github.extendedheight.client.RenderStats;
 import io.github.extendedheight.client.SkyFog;
 import io.github.extendedheight.core.ICubicWorld;
@@ -213,6 +214,14 @@ public abstract class MixinRenderGlobal {
             eh$cubeSince.clear();
         }
         eh$now = start;
+        if (eh$frameCubic != eh$lastCubic) {
+            eh$lastCubic = eh$frameCubic;
+            CubeRebuild.reset();
+        }
+        if (eh$frameCubic != null) {
+            // C6: собранные без соседа рядом с камерой — заново, дальние пометки забываются
+            CubeRebuild.onCamera(theWorld, eh$frameCubic, eh$pcx, eh$pcy, eh$pcz, renderDistanceChunks, eh$frameV);
+        }
         List<WorldRenderer> queue = worldRenderersToUpdate;
         boolean timeLeft = true;
         boolean first = true;
@@ -234,6 +243,9 @@ public abstract class MixinRenderGlobal {
                 first = false;
                 renderer.updateRenderer(viewer);
                 renderer.needsUpdate = false;
+                if (eh$frameCubic != null) {
+                    CubeRebuild.onBuilt(eh$frameCubic, renderer.posX >> 4, renderer.posY >> 4, renderer.posZ >> 4);
+                }
             }
             // Собранные и пустые места убираются из очереди
             int w = 0;
@@ -288,6 +300,10 @@ public abstract class MixinRenderGlobal {
     /** C5: ближе этого (квадрат, 32 блока) рендерер куба не ждёт соседей */
     @Unique
     private static final float EH_NO_WAIT_SQ = 32.0F * 32.0F;
+
+    /** C6: кубический мир прошлого кадра: сменился — пометки сборки сбрасываются */
+    @Unique
+    private Object eh$lastCubic;
 
     /** C5: кубический мир этого кадра пересборки, вертикальная дальность и куб камеры */
     @Unique

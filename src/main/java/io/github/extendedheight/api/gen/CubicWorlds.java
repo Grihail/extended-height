@@ -53,4 +53,20 @@ public final class CubicWorlds {
     public static boolean loadCube(World world, int cx, int cy, int cz) {
         return isCubic(world) && io.github.extendedheight.core.cubic.CubicAccess.loadCube(world, cx, cy, cz);
     }
+
+    /** Экспериментальное (C6): держать куб загруженным тикетом Forge; колонка тоже встаёт в тикет */
+    public static void forceCube(net.minecraftforge.common.ForgeChunkManager.Ticket ticket, int cx, int cy, int cz) {
+        io.github.extendedheight.core.cubic.CubicTickets.forceCube(ticket, cx, cy, cz);
+    }
+
+    /** Экспериментальное (C6): отпустить куб; колонка уходит из тикета, если её кубов в нём не осталось */
+    public static void unforceCube(net.minecraftforge.common.ForgeChunkManager.Ticket ticket, int cx, int cy, int cz) {
+        io.github.extendedheight.core.cubic.CubicTickets.unforceCube(ticket, cx, cy, cz);
+    }
+
+    /** Экспериментальное (C6): y над верхним непрозрачным блоком столбика без подгрузки; MIN_VALUE — неизвестно */
+    public static int surfaceTop(World world, int x, int z) {
+        return isCubic(world) ? io.github.extendedheight.core.cubic.CubicAccess.surfaceTop(world, x, z)
+            : Integer.MIN_VALUE;
+    }
 }

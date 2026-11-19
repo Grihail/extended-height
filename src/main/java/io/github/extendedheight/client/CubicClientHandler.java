@@ -11,6 +11,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.network.NetHandlerPlayClient;
 import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.init.Blocks;
 import net.minecraft.network.INetHandler;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.ChatComponentText;
@@ -30,6 +31,7 @@ import io.github.extendedheight.core.ICubicWorld;
 import io.github.extendedheight.core.MixinPlugin;
 import io.github.extendedheight.core.YBounds;
 import io.github.extendedheight.core.cubic.ClientCubicWorld;
+import io.github.extendedheight.core.cubic.CubeRenderTracker;
 import io.github.extendedheight.core.cubic.CubicColumn;
 import io.github.extendedheight.core.cubic.CubicHooks;
 import io.github.extendedheight.mixins.early.client.WorldClientAccessor;
@@ -45,16 +47,17 @@ import io.github.extendedheight.net.SPacketCubicWorlds;
 /** C5: клиент кубического мира — создание мира, пакеты колонок и кубов (главный поток, по порядку с ванильными) */
 public final class CubicClientHandler {
 
-    /** Отказ открыть кубический мир с Angelica (до C7): текст для экрана отключения */
+    /** Запасной отказ: эта версия Angelica не приняла миксины кубического мира; текст для экрана отключения */
     public static final String ANGELICA_REFUSAL = "ExtendedHeight: this world is a cubic world (infinite height, "
-        + "experimental). Cubic worlds do not work with Angelica yet - remove Angelica to play this world.";
+        + "experimental), and this Angelica version is not supported in cubic worlds - update ExtendedHeight or "
+        + "use a tested Angelica version (2.2.44).";
 
     private static volatile boolean refusePending;
     private static int warnings;
 
     private CubicClientHandler() {}
 
-    /** Клиентская часть: признак кубического мира для замены C07/C08 и сторож отказа с Angelica */
+    /** Клиентская часть: признак кубического мира для замены C07/C08 и сторож запасного отказа с Angelica */
     public static void init() {
         ExtPackets.clientCubic = () -> YBounds.isCubic(Minecraft.getMinecraft().theWorld);
         FMLCommonHandler.instance()
@@ -118,8 +121,29 @@ public final class CubicClientHandler {
             log2,
             t.eh$getCubicVertical());
         if (MixinPlugin.angelicaPresent()) {
-            refusePending = true;
+            attachAngelica((ClientCubicWorld) cw);
         }
+    }
+
+    /** Angelica: кубы — секции её рендера; если миксины не встали в эту версию Angelica — запасной отказ */
+    private static void attachAngelica(ClientCubicWorld cw) {
+        ClassLoader loader = CubicClientHandler.class.getClassLoader();
+        for (String name : MixinPlugin.ANGELICA_CUBIC_TARGETS) {
+            try {
+                // Загрузка класса применяет миксины, и проверка видит все обработчики
+                Class.forName(name, false, loader);
+            } catch (ClassNotFoundException | LinkageError e) {
+                ExtendedHeightMod.LOG.warn("Angelica class {} could not be loaded: {}", name, e.toString());
+            }
+        }
+        List<String> missing = MixinPlugin.angelicaCubicMissing();
+        if (!missing.isEmpty()) {
+            ExtendedHeightMod.LOG.error("Angelica integration for cubic worlds is not applied: {}", missing);
+            refusePending = true;
+            return;
+        }
+        cw.renderTracker = new CubeRenderTracker(cw);
+        ExtendedHeightMod.LOG.info("Cubic world is rendered by Angelica: render sections are client cubes");
     }
 
     private static boolean ready(ClientCubicWorld cw, String what) {
@@ -237,9 +261,19 @@ public final class CubicClientHandler {
                 }
             }
             List<Object[]> tiles = tilesOf(col, cy);
+            boolean replaced = col.get(cy) != null;
             cw.putCube(col, cy, ebs);
             refreshTiles(col, tiles);
-            markCube(world, cx, cy, cz);
+            if (cw.renderTracker != null) {
+                createTiles(col, cy, ebs);
+            }
+            if (replaced) {
+                // Куб заменён (пересвет, много правок): соседи могли видеть его старые блоки и свет
+                markCube(world, cx, cy, cz);
+            } else {
+                // C6: первый приход — дальние соседи не пересобираются (на месте куба у них был «воздух»)
+                CubeRebuild.onArrived(world, cw, cx, cy, cz);
+            }
         }
     }
 
@@ -264,6 +298,30 @@ public final class CubicClientHandler {
             out.add(new Object[] { te, block, meta });
         }
         return out;
+    }
+
+    /** Angelica: тайлы блоков куба создаются сразу (её сборщик не создаёт их лениво, как ванильный ChunkCache) */
+    private static void createTiles(CubicColumn col, int cy, ExtendedBlockStorage ebs) {
+        if (ebs == null || ebs.isEmpty()) {
+            return;
+        }
+        int baseY = cy << 4;
+        for (int i = 0; i < 4096; i++) {
+            int x = i & 15, z = i >> 4 & 15, y = i >> 8;
+            Block block = ebs.getBlockByExtId(x, y, z);
+            if (block == Blocks.air || !block.hasTileEntity(ebs.getExtBlockMetadata(x, y, z))) {
+                continue;
+            }
+            ChunkPosition pos = new ChunkPosition(x, baseY + y, z);
+            TileEntity te = (TileEntity) col.chunk.chunkTileEntityMap.get(pos);
+            if (te != null && te.isInvalid()) {
+                col.chunk.chunkTileEntityMap.remove(pos);
+                te = null;
+            }
+            if (te == null) {
+                col.chunk.func_150806_e(x, baseY + y, z); // создаёт тайл, как ленивый поиск ванильного рендера
+            }
+        }
     }
 
     /** Тайлы, чей блок сменился, — недействительны (ваниль: Chunk.fillChunk) */

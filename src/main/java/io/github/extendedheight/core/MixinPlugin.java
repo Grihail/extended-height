@@ -4,15 +4,19 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import net.minecraft.launchwrapper.Launch;
 
 import org.apache.logging.log4j.LogManager;
+import org.spongepowered.asm.lib.tree.AbstractInsnNode;
 import org.spongepowered.asm.lib.tree.ClassNode;
+import org.spongepowered.asm.lib.tree.MethodInsnNode;
 import org.spongepowered.asm.lib.tree.MethodNode;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
@@ -72,6 +76,59 @@ public class MixinPlugin implements IMixinConfigPlugin {
 
     public static boolean angelicaPresent() {
         return ANGELICA;
+    }
+
+    /** Обработчики кубического мира в миксинах Angelica: миксин → обработчики, без которых мир не открывается */
+    private static final String[][] ANGELICA_CUBIC_HANDLERS = {
+        { "MixinAngelicaRenderSectionManager", "eh$cubicFlag", "eh$cubicEmpty" },
+        { "MixinRenderSectionManagerCubic", "eh$cubicChunkAdded", "eh$cubicChunkRemoved" },
+        { "MixinCeleritasWorldRenderer", "eh$cubicEvents", "eh$cubicInit" },
+        { "MixinWorldSlice", "eh$cubicStorageArray" } };
+
+    /** Классы Angelica — цели этих миксинов (грузятся заранее, чтобы проверка была полной) */
+    public static final String[] ANGELICA_CUBIC_TARGETS = {
+        "com.gtnewhorizons.angelica.rendering.celeritas.AngelicaRenderSectionManager",
+        "org.embeddedt.embeddium.impl.render.chunk.RenderSectionManager",
+        "com.gtnewhorizons.angelica.rendering.celeritas.CeleritasWorldRenderer",
+        "com.gtnewhorizons.angelica.rendering.celeritas.world.WorldSlice" };
+
+    /** Вызовы обработчиков, найденные в применённых классах: «миксин#обработчик» */
+    private static final Set<String> ANGELICA_CUBIC_WIRED = ConcurrentHashMap.newKeySet();
+
+    /** Обработчики кубического мира, которые не встали в код Angelica (пусто — версия совместима) */
+    public static List<String> angelicaCubicMissing() {
+        List<String> missing = new ArrayList<>();
+        for (String[] h : ANGELICA_CUBIC_HANDLERS) {
+            for (int i = 1; i < h.length; i++) {
+                if (!ANGELICA_CUBIC_WIRED.contains(h[0] + "#" + h[i])) {
+                    missing.add(h[0] + "." + h[i]);
+                }
+            }
+        }
+        return missing;
+    }
+
+    /** После применения миксина Angelica: какие обработчики кубического мира реально вызываются из её кода */
+    private static void checkAngelicaCubic(ClassNode target, String mixinClassName) {
+        String simple = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
+        for (String[] h : ANGELICA_CUBIC_HANDLERS) {
+            if (!h[0].equals(simple)) {
+                continue;
+            }
+            for (MethodNode m : target.methods) {
+                for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                    if (!(insn instanceof MethodInsnNode)) {
+                        continue;
+                    }
+                    String name = ((MethodInsnNode) insn).name;
+                    for (int i = 1; i < h.length; i++) {
+                        if (name.equals(h[i]) || name.endsWith("$" + h[i])) {
+                            ANGELICA_CUBIC_WIRED.add(h[0] + "#" + h[i]);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /** Distant Horizons (бэкпорт GTNH): миксины compat.dh на его обёртки чанка и уровня */
@@ -165,6 +222,9 @@ public class MixinPlugin implements IMixinConfigPlugin {
     /** Hodgepodge добавил свой метод спавна, а наш миксин пропущен — падаем при загрузке класса */
     @Override
     public void postApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {
+        if (mixinClassName.contains(".client.angelica.")) {
+            checkAngelicaCubic(targetClass, mixinClassName);
+        }
         if (mixinClassName.endsWith(".early.MixinSpawnerAnimals") && !hodgepodgeSpawningPresent()) {
             for (MethodNode method : targetClass.methods) {
                 if (HODGEPODGE_SPAWN_METHOD.equals(method.name)) {

@@ -35,6 +35,12 @@ public abstract class MixinPathFinder {
         require = 2,
         allow = 2)
     private int eh$safePointBottom(int zero, Entity entity, int x, int y, int z, PathPoint size, int step) {
-        return entity.worldObj != null ? ExtendedHeight.getMinY(entity.worldObj) : zero;
+        if (entity.worldObj == null) {
+            return zero;
+        }
+        // C6: кубический мир — предел Y мира, а не окно 0…255
+        return io.github.extendedheight.core.YBounds.isCubic(entity.worldObj)
+            ? io.github.extendedheight.core.YBounds.minY(entity.worldObj)
+            : ExtendedHeight.getMinY(entity.worldObj);
     }
 }

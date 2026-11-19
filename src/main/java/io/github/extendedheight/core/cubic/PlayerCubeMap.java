@@ -105,6 +105,8 @@ public final class PlayerCubeMap {
         final EntityPlayerMP player;
         final HashMap<Long, Sent> columns = new HashMap<>();
         int pcx = Integer.MIN_VALUE, pcy, pcz, h, v;
+        /** C6: коробка с слоями впереди: x0, x1, y0, y1, z0, z1 */
+        int bx0, bx1, by0, by1, bz0, bz1;
         long seenInsertions = -1, seenPopulates = -1;
         int staleCount;
         /** Прошлый обход упёрся в бюджет */
@@ -134,6 +136,24 @@ public final class PlayerCubeMap {
         int v = EhConfig.cubicVertical(h);
         int client = p instanceof ICubicPlayer ? ((ICubicPlayer) p).eh$clientViewDistance() : 0;
         return client > 0 ? Math.max(1, Math.min(v, client)) : v;
+    }
+
+    /** C6: слоёв впереди по движению: край окна рендера клиента собирается сразу, со всеми соседями */
+    static final int LEAD = 2;
+    /** Порог скорости по оси, блоков за тик */
+    private static final double LEAD_SPEED = 0.1;
+
+    /** Быстрее этого (блоков за тик) — вдвое больше слоёв впереди: примерно полсекунды пути */
+    private static final double FAST_SPEED = 2.0;
+
+    /** Слоёв впереди в сторону уменьшения координаты */
+    static int leadLo(double v) {
+        return v < -LEAD_SPEED ? (v < -FAST_SPEED ? 2 * LEAD : LEAD) : 0;
+    }
+
+    /** Слоёв впереди в сторону увеличения координаты */
+    static int leadHi(double v) {
+        return v > LEAD_SPEED ? (v > FAST_SPEED ? 2 * LEAD : LEAD) : 0;
     }
 
     /** Коробка задевает окно 0…15 (с запасом) */
@@ -181,7 +201,26 @@ public final class PlayerCubeMap {
         int pcx = MathHelper.floor_double(p.posX) >> 4;
         int pcy = MathHelper.floor_double(p.posY) >> 4;
         int pcz = MathHelper.floor_double(p.posZ) >> 4;
-        boolean moved = pcx != vw.pcx || pcy != vw.pcy || pcz != vw.pcz || h != vw.h || v != vw.v;
+        double[] m = w.motionOf(p);
+        int bx0 = pcx - h - leadLo(m[0]), bx1 = pcx + h + leadHi(m[0]);
+        int by0 = pcy - v - leadLo(m[1]), by1 = pcy + v + leadHi(m[1]);
+        int bz0 = pcz - h - leadLo(m[2]), bz1 = pcz + h + leadHi(m[2]);
+        boolean moved = pcx != vw.pcx || pcy != vw.pcy
+            || pcz != vw.pcz
+            || h != vw.h
+            || v != vw.v
+            || bx0 != vw.bx0
+            || bx1 != vw.bx1
+            || by0 != vw.by0
+            || by1 != vw.by1
+            || bz0 != vw.bz0
+            || bz1 != vw.bz1;
+        vw.bx0 = bx0;
+        vw.bx1 = bx1;
+        vw.by0 = by0;
+        vw.by1 = by1;
+        vw.bz0 = bz0;
+        vw.bz1 = bz1;
         vw.pcx = pcx;
         vw.pcy = pcy;
         vw.pcz = pcz;
@@ -211,7 +250,7 @@ public final class PlayerCubeMap {
             .iterator();
         while (it.hasNext()) {
             Sent s = it.next();
-            if (Math.max(Math.abs(s.cx - vw.pcx), Math.abs(s.cz - vw.pcz)) > vw.h + 1) {
+            if (s.cx < vw.bx0 - 1 || s.cx > vw.bx1 + 1 || s.cz < vw.bz0 - 1 || s.cz > vw.bz1 + 1) {
                 for (int i = 0; i < s.n; i++) {
                     if (s.stale[i]) {
                         vw.staleCount--;
@@ -224,7 +263,7 @@ public final class PlayerCubeMap {
             }
             for (int i = s.n - 1; i >= 0; i--) {
                 int cy = s.cys[i];
-                if (Math.abs(cy - vw.pcy) <= vw.v + 1 || window && cy >= 0 && cy < 16) {
+                if (cy >= vw.by0 - 1 && cy <= vw.by1 + 1 || window && cy >= 0 && cy < 16) {
                     continue;
                 }
                 if (coords == null) {
@@ -255,9 +294,8 @@ public final class PlayerCubeMap {
     /** Колонки квадрата H, загруженные на сервере: новые — целиком, сменился верх неба — только верх */
     private boolean sendColumns(Viewer vw) {
         boolean added = false;
-        for (int dx = -vw.h; dx <= vw.h; dx++) {
-            for (int dz = -vw.h; dz <= vw.h; dz++) {
-                int cx = vw.pcx + dx, cz = vw.pcz + dz;
+        for (int cx = vw.bx0; cx <= vw.bx1; cx++) {
+            for (int cz = vw.bz0; cz <= vw.bz1; cz++) {
                 CubicColumn col = w.peekColumn(cx, cz);
                 if (col == null) {
                     continue;
@@ -291,9 +329,8 @@ public final class PlayerCubeMap {
         double[] dir = ViewOrder.direction3d(p, m[0], m[1], m[2]);
         boolean window = touchesWindow(vw.pcy, vw.v);
         int n = 0;
-        for (int dx = -vw.h; dx <= vw.h; dx++) {
-            for (int dz = -vw.h; dz <= vw.h; dz++) {
-                int cx = vw.pcx + dx, cz = vw.pcz + dz;
+        for (int cx = vw.bx0; cx <= vw.bx1; cx++) {
+            for (int cz = vw.bz0; cz <= vw.bz1; cz++) {
                 Sent s = vw.columns.get(ChunkCoordIntPair.chunkXZ2Int(cx, cz));
                 if (s == null) {
                     continue;
@@ -302,7 +339,7 @@ public final class PlayerCubeMap {
                 if (col == null || col.cubeCount() == 0) {
                     continue;
                 }
-                int lo = vw.pcy - vw.v, hi = vw.pcy + vw.v;
+                int lo = vw.by0, hi = vw.by1;
                 for (int pass = 0; pass < 2; pass++) {
                     int from = pass == 0 ? lo : 0, to = pass == 0 ? hi : 15;
                     if (pass == 1 && !window) {

@@ -42,6 +42,10 @@ public final class CubicColumn {
     public NBTTagCompound modsRoot;
     /** Свои пустые списки окна: стоят там, где куб 0…15 не загружен */
     private final List[] ownLists;
+    /** C6: наименьший и наибольший cy загруженных кубов (годны при непустой таблице) */
+    private int minCy = Integer.MAX_VALUE, maxCy = Integer.MIN_VALUE;
+    /** C6: метка тика погоды */
+    int tickStamp;
     /** Последний найденный куб: соседние вызовы getBlock обычно в нём */
     private Cube last;
     /** C5: клиентский мир колонки; null — колонка сервера (тогда world не null) */
@@ -99,8 +103,20 @@ public final class CubicColumn {
         return cubes.list();
     }
 
+    /** C6: наименьший cy загруженного куба */
+    public int minCy() {
+        return minCy;
+    }
+
+    /** C6: наибольший cy загруженного куба */
+    public int maxCy() {
+        return maxCy;
+    }
+
     void put(Cube cube) {
         cubes.put(cube);
+        minCy = Math.min(minCy, cube.cy);
+        maxCy = Math.max(maxCy, cube.cy);
         topValid = false;
         updateWindow(cube.cy);
     }
@@ -108,6 +124,15 @@ public final class CubicColumn {
     void remove(Cube cube) {
         cubes.remove(cube.cy);
         topValid = false;
+        if (cube.cy == minCy || cube.cy == maxCy) {
+            // Край ушёл: пересчёт по таблице (кубов в колонке десятки)
+            minCy = Integer.MAX_VALUE;
+            maxCy = Integer.MIN_VALUE;
+            for (Cube c : cubes.list()) {
+                minCy = Math.min(minCy, c.cy);
+                maxCy = Math.max(maxCy, c.cy);
+            }
+        }
         if (last == cube) {
             last = null;
         }

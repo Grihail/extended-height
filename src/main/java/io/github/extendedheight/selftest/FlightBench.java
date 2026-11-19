@@ -44,12 +44,14 @@ import cpw.mods.fml.common.gameevent.TickEvent;
 import io.github.extendedheight.ExtendedHeightMod;
 import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.api.gen.CubicWorlds;
+import io.github.extendedheight.client.CubeRebuild;
 import io.github.extendedheight.client.RenderStats;
 import io.github.extendedheight.core.EhConfig;
 import io.github.extendedheight.core.GenProfiler;
 import io.github.extendedheight.core.ICubicChunk;
 import io.github.extendedheight.core.ICubicWorld;
 import io.github.extendedheight.core.MixinPlugin;
+import io.github.extendedheight.core.SpawnTiming;
 import io.github.extendedheight.core.YBounds;
 import io.github.extendedheight.core.cubic.ClientCubicWorld;
 import io.github.extendedheight.core.cubic.Cube;
@@ -126,14 +128,23 @@ public final class FlightBench {
         WAIT_WORLD,
         WARM,
         MOVE,
+        /** C6: проверка движения игрока */
+        PHYSICS,
+        /** C6: сохранение мира до выхода: окно отвечает, пока сервер пишет */
+        FLUSH,
         DONE
     }
+
+    /** C6: проверка движения (отрезок physics) или null */
+    private MovePhysics physics;
 
     private final SelfTest report;
     private final int minY, maxY;
     private final List<Segment> segments = new ArrayList<>();
     private final int warmTicks;
     private final int viewDistance;
+    /** Предел FPS стенда (260 — без предела) */
+    private final int fpsLimit;
     private final long seed;
     private final int sectionCount;
     private final ConcurrentLinkedQueue<Runnable> serverTasks = new ConcurrentLinkedQueue<>();
@@ -266,6 +277,7 @@ public final class FlightBench {
         this.sectionCount = (maxY - minY + 1) >> 4;
         this.warmTicks = 20 * Integer.parseInt(SelfTest.property("warmSeconds", "15"));
         this.viewDistance = Integer.parseInt(SelfTest.property("viewDistance", "8"));
+        this.fpsLimit = Integer.parseInt(SelfTest.property("fpsLimit", "260"));
         this.seed = Long.parseLong(SelfTest.property("seed", "20261018"));
         this.readyTimeoutTicks = 20 * Integer.parseInt(SelfTest.property("readyTimeoutSeconds", "600"));
         int segTicks = 20 * Integer.parseInt(SelfTest.property("segmentSeconds", "30"));
@@ -293,7 +305,17 @@ public final class FlightBench {
             // Пике на элитрах: ~60 блоков/с вниз на всю высоту
             new Segment(8, "down60", 0, -1, 0, 60.0, top, verticalTicks(top - bottom, 60.0, vertMax), 0, 90),
             // Стоять на месте: растёт ли цена тика со временем (трава под навесами, досветка)
-            new Segment(9, "hover", 0, 0, 0, 0.0, flightY, segTicks, 0, 0),
+            new Segment(
+                9,
+                "hover",
+                0,
+                0,
+                0,
+                0.0,
+                flightY,
+                20 * Integer.parseInt(SelfTest.property("hoverSeconds", String.valueOf(segTicks / 20))),
+                0,
+                0),
             // Висеть на y 456 и смотреть вверх/вниз под 45°: край вертикального окна и туман
             new Segment(10, "up45", 0, 0, 0, 0.0, 456, segTicks, -45, -45),
             new Segment(11, "dn45", 0, 0, 0, 0.0, 456, segTicks, -45, 45),
@@ -313,9 +335,21 @@ public final class FlightBench {
             // Шаг игрока 4,3 б/с и полёт 10,9 б/с днём над ландшафтом: новые чанки впереди
             new Segment(21, "walk", 1, 0, 0, 4.3, 250, segTicks, -90, 10),
             new Segment(22, "fly", 1, 0, 0, 10.9, 250, segTicks, -90, 10) };
+        // C6: physics — проверка движения до отрезков; одна она — без отрезков полёта
+        boolean physicsOnly = filter.remove("physics") && filter.isEmpty();
+        if (physicsOnly || SelfTest.property("segments", "")
+            .contains("physics")) {
+            String[] hs = SelfTest.property("physicsHeights", cubicWorld() ? "5000,500,-5000" : "500,-500")
+                .split(",");
+            int[] heights = new int[hs.length];
+            for (int i = 0; i < hs.length; i++) {
+                heights[i] = Integer.parseInt(hs[i].trim());
+            }
+            physics = new MovePhysics(report, serverTasks, heights, cubicWorld() ? "cubic" : "fixed");
+        }
         for (Segment s : all) {
             // По умолчанию — прежние 10 отрезков; стоянки для снимков только по явному выбору
-            if (filter.isEmpty() && s.index < 10 || filter.contains(s.name)) {
+            if (!physicsOnly && (filter.isEmpty() && s.index < 10 || filter.contains(s.name))) {
                 segments.add(s);
             }
         }
@@ -416,6 +450,9 @@ public final class FlightBench {
         if (!threads.isEmpty()) {
             EhConfig.terrainThreads = Integer.parseInt(threads);
         }
+        // C6: мобы «Корней ∞» по биому (сценарий спавна)
+        io.github.extendedheight.selftest.bench2048.RootsCubicGenerator.spawnMobs = Boolean
+            .parseBoolean(SelfTest.property("mobs", "false"));
         String viewFirst = SelfTest.property("viewFirst", "");
         if (!viewFirst.isEmpty()) {
             EhConfig.viewFirst = Boolean.parseBoolean(viewFirst);
@@ -477,7 +514,13 @@ public final class FlightBench {
             tickStart = System.nanoTime();
             tickStartShared = tickStart;
             inTick = true;
+            if (phaseTag != serverTagAtStart && phaseTag % 2 == 1) {
+                // C6: спавн считается с начала движения отрезка (отчёт — тиком позже)
+                SpawnTiming.reset();
+            }
             serverTagAtStart = phaseTag;
+            spawnNanosAtStart = SpawnTiming.nanos;
+            cubicNanosAtStart = cubicTickNanos(server);
             loadsThisTick.set(0);
             if (MixinPlugin.profileWorldgen() && serverTagAtStart >= 0) {
                 stagesAtStart = GenProfiler.snapshot();
@@ -486,7 +529,7 @@ public final class FlightBench {
             if (server != null) {
                 for (Object o : server.getConfigurationManager().playerEntityList) {
                     EntityPlayerMP p = (EntityPlayerMP) o;
-                    p.noClip = state == State.WARM || state == State.MOVE;
+                    p.noClip = state == State.WARM || state == State.MOVE || state == State.PHYSICS;
                     p.capabilities.isFlying = true;
                 }
             }
@@ -533,6 +576,13 @@ public final class FlightBench {
                     ms,
                     loads,
                     serverY));
+            // C6: из чего тик — кубы, спавн
+            sb.append(
+                String.format(
+                    Locale.ROOT,
+                    " cubes=%.1f spawn=%.1f",
+                    (cubicTickNanos(server) - cubicNanosAtStart) / 1e6,
+                    (SpawnTiming.nanos - spawnNanosAtStart) / 1e6));
             if (stagesAtStart != null) {
                 long[][] now = GenProfiler.snapshot();
                 GenProfiler.Stage[] stages = GenProfiler.Stage.values();
@@ -546,6 +596,15 @@ public final class FlightBench {
             }
             longTicks.add(sb.toString());
         }
+    }
+
+    private long spawnNanosAtStart, cubicNanosAtStart;
+
+    /** Время тика кубов и тиков блоков кубического мира (0 — мир не кубический) */
+    private static long cubicTickNanos(MinecraftServer server) {
+        WorldServer sw = server == null ? null : server.worldServerForDimension(0);
+        Object sc = sw == null ? null : ((ICubicWorld) sw).eh$cubic();
+        return sc instanceof CubicWorld ? ((CubicWorld) sc).tickNanos + ((CubicWorld) sc).updates.nanos : 0;
     }
 
     @SubscribeEvent
@@ -619,6 +678,24 @@ public final class FlightBench {
         }
         ticks++;
         stateTicks++;
+        if (mc.gameSettings.renderDistanceChunks != viewDistance || mc.gameSettings.limitFramerate != fpsLimit) {
+            // Сборка с модами (копия gtnh) после входа возвращает настройки из options.txt: держим настройки стенда
+            report.info(
+                "flight: render distance / fps limit were reset to " + mc.gameSettings.renderDistanceChunks
+                    + " / "
+                    + mc.gameSettings.limitFramerate
+                    + " by another mod, set back to "
+                    + viewDistance
+                    + " / "
+                    + fpsLimit);
+            boolean distance = mc.gameSettings.renderDistanceChunks != viewDistance;
+            mc.gameSettings.renderDistanceChunks = viewDistance;
+            mc.gameSettings.limitFramerate = fpsLimit;
+            mc.gameSettings.gammaSetting = 1.0F;
+            if (distance && mc.thePlayer != null) {
+                mc.gameSettings.sendSettingsToServer();
+            }
+        }
         try {
             if ((state == State.WARM || state == State.MOVE) && mc.thePlayer != null && mc.theWorld != null) {
                 trackView(mc);
@@ -754,7 +831,14 @@ public final class FlightBench {
                     finish(mc);
                     return;
                 }
-                report.info("flight: opening a creative " + worldType.getWorldTypeName() + " world");
+                // Сборки с Angelica перечитывают настройки после старта: дальность, яркость и F3 ещё раз перед миром
+                mc.gameSettings.renderDistanceChunks = viewDistance;
+                mc.gameSettings.gammaSetting = 1.0F;
+                mc.gameSettings.showDebugInfo = false;
+                report.info(
+                    "flight: opening a creative " + worldType.getWorldTypeName()
+                        + " world, render distance "
+                        + mc.gameSettings.renderDistanceChunks);
                 // До вызова: он ждёт запуска сервера вместе с подготовкой спавна
                 launchNanos = System.nanoTime();
                 mc.launchIntegratedServer(
@@ -819,12 +903,27 @@ public final class FlightBench {
                         + mc.getIntegratedServer()
                             .getConfigurationManager()
                             .getViewDistance());
+                if (physics != null) {
+                    setState(State.PHYSICS);
+                    return;
+                }
                 if (segments.isEmpty()) {
                     report.check("flight: segments selected", false, "none");
                     finish(mc);
                     return;
                 }
                 beginSegment(mc, 0);
+                return;
+            case PHYSICS:
+                physics.step(mc);
+                if (!physics.done) {
+                    return;
+                }
+                if (segments.isEmpty()) {
+                    flush(mc);
+                } else {
+                    beginSegment(mc, 0);
+                }
                 return;
             case WARM:
                 Segment warm = segments.get(segIndex);
@@ -888,6 +987,13 @@ public final class FlightBench {
                 if (segIndex + 1 < segments.size()) {
                     beginSegment(mc, segIndex + 1);
                 } else {
+                    flush(mc);
+                }
+                return;
+            case FLUSH:
+                if (flushed || stateTicks > 2400) {
+                    report.info(
+                        String.format(Locale.ROOT, "flight: world saved before exit in %.1f s", stateTicks / 20.0));
                     finish(mc);
                 }
                 return;
@@ -898,6 +1004,29 @@ public final class FlightBench {
     private void setState(State next) {
         state = next;
         stateTicks = 0;
+    }
+
+    private volatile boolean flushed;
+
+    /** Сохранение мира в потоке сервера до выхода: выход потом не держит окно (сохранять почти нечего) */
+    private void flush(Minecraft mc) {
+        setState(State.FLUSH);
+        phaseTag = -1;
+        serverTasks.add(() -> {
+            try {
+                MinecraftServer server = MinecraftServer.getServer();
+                server.getConfigurationManager()
+                    .saveAllPlayerData();
+                for (WorldServer ws : server.worldServers) {
+                    ws.saveAllChunks(true, null);
+                }
+                // Очередь записи чанков на диск — тоже до выхода
+                net.minecraft.world.storage.ThreadedFileIOBase.threadedIOInstance.waitForFinish();
+            } catch (Exception e) {
+                ExtendedHeightMod.LOG.error("Flight bench: world save before exit failed", e);
+            }
+            flushed = true;
+        });
     }
 
     private void beginSegment(Minecraft mc, int i) {
@@ -1207,7 +1336,13 @@ public final class FlightBench {
                 dataBytes(mc.theWorld, pcx, pcz, viewDistance + 2) / 1048576.0,
                 ccw instanceof ClientCubicWorld ? ((ClientCubicWorld) ccw).loadedCubeCount() : -1));
         if (ccw instanceof ClientCubicWorld) {
-            report.benchLine(p + "cubic_client " + ((ClientCubicWorld) ccw).stats() + "; " + CubicPackets.stats());
+            report.benchLine(
+                p + "cubic_client "
+                    + ((ClientCubicWorld) ccw).stats()
+                    + "; "
+                    + CubicPackets.stats()
+                    + "; rebuild: "
+                    + CubeRebuild.stats());
         }
         // Сервер — в его потоке (списки колонок меняются в тике)
         serverTasks.add(() -> {
@@ -1221,6 +1356,28 @@ public final class FlightBench {
                     p,
                     dataBytes(sw, 0, 0, 0) / 1048576.0,
                     sc instanceof CubicWorld ? ((CubicWorld) sc).loadedCubeCount() : -1));
+            // C6: спавн мобов за отрезок и мобы в мире
+            int hostile = 0, passive = 0;
+            for (Object o : sw.loadedEntityList) {
+                if (o instanceof net.minecraft.entity.monster.IMob) {
+                    hostile++;
+                } else if (o instanceof net.minecraft.entity.EntityLiving) {
+                    passive++;
+                }
+            }
+            long passes = SpawnTiming.passes;
+            report.benchLine(
+                String.format(
+                    Locale.ROOT,
+                    "%sspawn passes=%d ms_mean=%.3f max_ms=%.2f over5ms=%d hostile=%d passive=%d entities=%d",
+                    p,
+                    passes,
+                    passes == 0 ? 0 : SpawnTiming.nanos / 1e6 / passes,
+                    SpawnTiming.maxNanos / 1e6,
+                    SpawnTiming.over5,
+                    hostile,
+                    passive,
+                    sw.loadedEntityList.size()));
             if (sc instanceof CubicWorld) {
                 report.benchLine(p + "cubic_send " + ((CubicWorld) sc).players.stats());
                 report.benchLine(p + "cubic_world " + ((CubicWorld) sc).stats());

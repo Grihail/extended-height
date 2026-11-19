@@ -56,6 +56,8 @@ public final class Cube {
     public int lightDefers;
     /** C4: пересвет по правке блока — без ожидания */
     public boolean lightUrgent;
+    /** C6: метка тика случайных тиков */
+    public int tickStamp;
 
     public Cube(int cx, int cy, int cz) {
         this.cx = cx;
