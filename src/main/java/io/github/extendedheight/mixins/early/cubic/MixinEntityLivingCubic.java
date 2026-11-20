@@ -24,7 +24,7 @@ public abstract class MixinEntityLivingCubic {
     @Redirect(
         method = "moveEntityWithHeading",
         at = @At(value = "INVOKE", target = "Lnet/minecraft/world/World;blockExists(III)Z"),
-        require = 1,
+        require = 0,
         allow = 1)
     private boolean eh$ownCubeLoaded(World world, int x, int y, int z) {
         Object cubic = ((ICubicWorld) world).eh$cubic();

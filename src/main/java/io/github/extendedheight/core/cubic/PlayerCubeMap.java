@@ -8,6 +8,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
+import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.network.Packet;
 import net.minecraft.tileentity.TileEntity;
@@ -166,13 +167,14 @@ public final class PlayerCubeMap {
     /** Конец тика кубов: выгрузка дальнего, колонки, затем кубы по взгляду в пределах бюджета */
     void tick(int h) {
         ticks++;
-        List players = w.world.playerEntities;
+        List<EntityPlayer> players = w.viewPlayers();
         Iterator<Map.Entry<EntityPlayerMP, Viewer>> it = viewers.entrySet()
             .iterator();
         while (it.hasNext()) {
             EntityPlayerMP p = it.next()
                 .getKey();
-            if (!players.contains(p) || p.isDead) {
+            // Учёт сбрасывается, только когда игрок ушёл из мира: иначе всё ушло бы заново
+            if (!players.contains(p)) {
                 it.remove();
             }
         }
@@ -185,6 +187,10 @@ public final class PlayerCubeMap {
                 continue;
             }
             EntityPlayerMP p = (EntityPlayerMP) o;
+            if (p.isDead) {
+                // Мёртвому ничего не шлётся, но его учёт живёт до возрождения
+                continue;
+            }
             Viewer vw = viewers.get(p);
             if (vw == null) {
                 vw = new Viewer(p);

@@ -25,13 +25,13 @@ public abstract class MixinEntityPlayerMPCubic implements ICubicPlayer {
     }
 
     /** Ваниль читает дальность клиента и ничего с ней не делает */
-    @Inject(method = "func_147100_a", at = @At("HEAD"), require = 1, allow = 1)
+    @Inject(method = "func_147100_a", at = @At("HEAD"), require = 0, allow = 1)
     private void eh$clientSettings(C15PacketClientSettings packet, CallbackInfo ci) {
         eh$clientView = packet.func_149521_d();
     }
 
     /** Кубический мир: колонки и кубы шлёт PlayerCubeMap; очередь S26 пуста (isPlayerWatchingChunk — сразу) */
-    @Inject(method = "onUpdate", at = @At("HEAD"), require = 1, allow = 1)
+    @Inject(method = "onUpdate", at = @At("HEAD"), require = 0, allow = 1)
     private void eh$noVanillaChunks(CallbackInfo ci) {
         EntityPlayerMP self = (EntityPlayerMP) (Object) this;
         if (self.worldObj != null && ((ICubicWorld) self.worldObj).eh$cubic() != null && !self.loadedChunks.isEmpty()) {

@@ -16,7 +16,7 @@ public abstract class MixinRenderGlobalEntitiesCubic {
     @Redirect(
         method = "renderEntities",
         at = @At(value = "INVOKE", target = "Lnet/minecraft/client/multiplayer/WorldClient;blockExists(III)Z"),
-        require = 1,
+        require = 0,
         allow = 1)
     private boolean eh$columnLoaded(net.minecraft.client.multiplayer.WorldClient world, int x, int y, int z) {
         Object cubic = ((ICubicWorld) world).eh$cubic();

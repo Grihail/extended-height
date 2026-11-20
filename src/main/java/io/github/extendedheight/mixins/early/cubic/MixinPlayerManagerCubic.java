@@ -22,7 +22,7 @@ public abstract class MixinPlayerManagerCubic {
     private WorldServer theWorldServer;
 
     /** Изменение блока уходит только игрокам, у которых есть его куб */
-    @Inject(method = "markBlockForUpdate", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    @Inject(method = "markBlockForUpdate", at = @At("HEAD"), cancellable = true, require = 0, allow = 1)
     private void eh$markCube(int x, int y, int z, CallbackInfo ci) {
         Object cubic = ((ICubicWorld) theWorldServer).eh$cubic();
         if (cubic != null) {
@@ -32,7 +32,7 @@ public abstract class MixinPlayerManagerCubic {
     }
 
     /** Там же, где ваниль рассылает изменения колонок: накопленные изменения кубов */
-    @Inject(method = "updatePlayerInstances", at = @At("HEAD"), require = 1, allow = 1)
+    @Inject(method = "updatePlayerInstances", at = @At("HEAD"), require = 0, allow = 1)
     private void eh$flushCubes(CallbackInfo ci) {
         Object cubic = ((ICubicWorld) theWorldServer).eh$cubic();
         if (cubic != null) {

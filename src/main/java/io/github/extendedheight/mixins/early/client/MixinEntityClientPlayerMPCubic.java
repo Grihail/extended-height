@@ -20,7 +20,7 @@ public abstract class MixinEntityClientPlayerMPCubic {
     @Shadow
     public abstract void sendMotionUpdates();
 
-    @Inject(method = "onUpdate", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    @Inject(method = "onUpdate", at = @At("HEAD"), cancellable = true, require = 0, allow = 1)
     private void eh$waitForCubes(CallbackInfo ci) {
         EntityClientPlayerMP self = (EntityClientPlayerMP) (Object) this;
         Object cubic = self.worldObj == null ? null : ((ICubicWorld) self.worldObj).eh$cubic();
@@ -35,7 +35,7 @@ public abstract class MixinEntityClientPlayerMPCubic {
     @Redirect(
         method = "onUpdate",
         at = @At(value = "INVOKE", target = "Lnet/minecraft/world/World;blockExists(III)Z"),
-        require = 1,
+        require = 0,
         allow = 1)
     private boolean eh$columnOnly(World world, int x, int y, int z) {
         return ((ICubicWorld) world).eh$cubic() != null || world.blockExists(x, y, z);

@@ -33,7 +33,7 @@ public abstract class MixinChunkProviderServerCubic {
         at = @At(
             value = "INVOKE",
             target = "Lnet/minecraft/world/chunk/storage/IChunkLoader;loadChunk(Lnet/minecraft/world/World;II)Lnet/minecraft/world/chunk/Chunk;"),
-        require = 1,
+        require = 0,
         allow = 1)
     private Chunk eh$loadColumn(IChunkLoader loader, World world, int x, int z) throws IOException {
         Object cubic = ((ICubicWorld) worldObj).eh$cubic();
@@ -46,7 +46,7 @@ public abstract class MixinChunkProviderServerCubic {
         at = @At(
             value = "INVOKE",
             target = "Lnet/minecraft/world/chunk/storage/IChunkLoader;saveChunk(Lnet/minecraft/world/World;Lnet/minecraft/world/chunk/Chunk;)V"),
-        require = 1,
+        require = 0,
         allow = 1)
     private void eh$saveColumn(IChunkLoader loader, World world, Chunk chunk) throws MinecraftException, IOException {
         Object cubic = ((ICubicWorld) worldObj).eh$cubic();
@@ -63,7 +63,7 @@ public abstract class MixinChunkProviderServerCubic {
         at = @At(
             value = "INVOKE",
             target = "Lnet/minecraft/world/chunk/storage/IChunkLoader;saveExtraChunkData(Lnet/minecraft/world/World;Lnet/minecraft/world/chunk/Chunk;)V"),
-        require = 1,
+        require = 0,
         allow = 1)
     private void eh$saveExtra(IChunkLoader loader, World world, Chunk chunk) {
         if (((ICubicWorld) worldObj).eh$cubic() == null) {
@@ -79,14 +79,14 @@ public abstract class MixinChunkProviderServerCubic {
             target = "Lnet/minecraft/world/chunk/storage/AnvilChunkLoader;chunkExists(Lnet/minecraft/world/World;II)Z",
             remap = false),
         remap = false,
-        require = 1,
+        require = 0,
         allow = 1)
     private boolean eh$noAnvilCheck(AnvilChunkLoader loader, World world, int x, int z) {
         return ((ICubicWorld) worldObj).eh$cubic() == null && loader.chunkExists(world, x, z);
     }
 
     /** Каждый тик: коробка вокруг игроков и выгрузка дальних кубов, затем ванильная выгрузка колонок */
-    @Inject(method = "unloadQueuedChunks", at = @At("HEAD"), require = 1, allow = 1)
+    @Inject(method = "unloadQueuedChunks", at = @At("HEAD"), require = 0, allow = 1)
     private void eh$tickCubes(CallbackInfoReturnable<Boolean> cir) {
         Object cubic = ((ICubicWorld) worldObj).eh$cubic();
         if (cubic != null) {

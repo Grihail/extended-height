@@ -17,7 +17,7 @@ import io.github.extendedheight.core.cubic.CubicHooks;
 public abstract class MixinChunkCubic {
 
     /** Чужой populate окна идёт из тика кубов (C3), а не из колонки */
-    @Inject(method = "populateChunk", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    @Inject(method = "populateChunk", at = @At("HEAD"), cancellable = true, require = 0, allow = 1)
     private void eh$noPopulate(IChunkProvider a, IChunkProvider b, int x, int z, CallbackInfo ci) {
         if (((ICubicChunk) this).eh$cubic() != null) {
             ci.cancel();
@@ -25,7 +25,7 @@ public abstract class MixinChunkCubic {
     }
 
     /** Пересвет неба по столбцу колонки: в кубическом мире его делает CubicLight по кубам (C4) */
-    @Inject(method = "propagateSkylightOcclusion", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    @Inject(method = "propagateSkylightOcclusion", at = @At("HEAD"), cancellable = true, require = 0, allow = 1)
     private void eh$noSkylightOcclusion(int x, int z, CallbackInfo ci) {
         if (((ICubicChunk) this).eh$cubic() != null) {
             ci.cancel();
@@ -33,7 +33,7 @@ public abstract class MixinChunkCubic {
     }
 
     /** C4: небо — по верху столбика кубического мира (индекс и подсказка), а не по окну heightMap 0…256 */
-    @Inject(method = "canBlockSeeTheSky", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    @Inject(method = "canBlockSeeTheSky", at = @At("HEAD"), cancellable = true, require = 0, allow = 1)
     private void eh$canSeeSky(int x, int y, int z, CallbackInfoReturnable<Boolean> cir) {
         Object cubic = ((ICubicChunk) this).eh$cubic();
         if (cubic != null) {
@@ -42,7 +42,7 @@ public abstract class MixinChunkCubic {
     }
 
     /** C4: свет клетки куба без хранилища — небо по верху столбика (ваниль считает такую клетку небом) */
-    @Inject(method = "getBlockLightValue", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    @Inject(method = "getBlockLightValue", at = @At("HEAD"), cancellable = true, require = 0, allow = 1)
     private void eh$blockLightValue(int x, int y, int z, int subtracted, CallbackInfoReturnable<Integer> cir) {
         Object cubic = ((ICubicChunk) this).eh$cubic();
         if (cubic != null) {
@@ -54,7 +54,7 @@ public abstract class MixinChunkCubic {
     }
 
     /** C5, клиент: высота осадков по верху неба колонки и загруженному кубу (окно 0…255 пустило бы дождь в пещеры) */
-    @Inject(method = "getPrecipitationHeight", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    @Inject(method = "getPrecipitationHeight", at = @At("HEAD"), cancellable = true, require = 0, allow = 1)
     private void eh$precipitation(int x, int z, CallbackInfoReturnable<Integer> cir) {
         Object cubic = ((ICubicChunk) this).eh$cubic();
         if (cubic != null) {
@@ -66,7 +66,7 @@ public abstract class MixinChunkCubic {
     }
 
     /** Перед ванильной выгрузкой колонки: кубы записываются, их сущности и тайлы снимаются с мира */
-    @Inject(method = "onChunkUnload", at = @At("HEAD"), require = 1, allow = 1)
+    @Inject(method = "onChunkUnload", at = @At("HEAD"), require = 0, allow = 1)
     private void eh$unloadCubes(CallbackInfo ci) {
         Object cubic = ((ICubicChunk) this).eh$cubic();
         if (cubic != null) {

@@ -93,6 +93,8 @@ public final class CubicWorld {
     public final CubicTickets tickets = new CubicTickets(this);
     /** C6: запланированные тики по кубам */
     final TickIndex tickIndex = new TickIndex();
+    /** Вставки индекса тиков встали (чужой мод мог занять TreeSet.add) */
+    final boolean tickIndexOn = io.github.extendedheight.core.MixinPlugin.tickIndexWired();
     /** C5: вставок кубов в мир с запуска (игроку есть что слать) */
     long insertions;
     private ICubicGenerator generator;
@@ -738,8 +740,7 @@ public final class CubicWorld {
     /** Запланированные тики куба по индексу (C6); на выгрузке снимаются с мира */
     private NBTTagList ticksOf(Cube cube, boolean remove) {
         WorldServerTicksAccessor acc = (WorldServerTicksAccessor) world;
-        List<NextTickListEntry> list = tickIndex
-            .take(cube.cx, cube.cy, cube.cz, acc.eh$tickTree(), acc.eh$tickSet(), acc.eh$ticksThisTick(), remove);
+        List<NextTickListEntry> list = takeTicks(cube.cx, cube.cy, cube.cz, remove);
         if (list == null) {
             return null;
         }
@@ -760,20 +761,54 @@ public final class CubicWorld {
 
     /** Стенд: живые тики куба по индексу, без снятия; -1 — нет */
     public int benchCubeTicks(int cx, int cy, int cz) {
-        WorldServerTicksAccessor acc = (WorldServerTicksAccessor) world;
-        List<NextTickListEntry> l = tickIndex
-            .take(cx, cy, cz, acc.eh$tickTree(), acc.eh$tickSet(), acc.eh$ticksThisTick(), false);
+        List<NextTickListEntry> l = takeTicks(cx, cy, cz, false);
         return l == null ? -1 : l.size();
+    }
+
+    /** Тики куба: по индексу или, если вставки индекса не встали, перебором очередей мира (как до C6) */
+    private List<NextTickListEntry> takeTicks(int cx, int cy, int cz, boolean remove) {
+        WorldServerTicksAccessor acc = (WorldServerTicksAccessor) world;
+        if (tickIndexOn) {
+            return tickIndex.take(cx, cy, cz, acc.eh$tickTree(), acc.eh$tickSet(), acc.eh$ticksThisTick(), remove);
+        }
+        Set hash = acc.eh$tickSet();
+        List<NextTickListEntry> out = null;
+        for (int pass = 0; pass < 2; pass++) {
+            java.util.Collection src = pass == 0 ? acc.eh$tickTree() : acc.eh$ticksThisTick();
+            if (src == null || src.isEmpty()) {
+                continue;
+            }
+            Iterator it = src.iterator();
+            while (it.hasNext()) {
+                NextTickListEntry e = (NextTickListEntry) it.next();
+                if (e.xCoord >> 4 != cx || e.yCoord >> 4 != cy || e.zCoord >> 4 != cz) {
+                    continue;
+                }
+                if (remove) {
+                    hash.remove(e);
+                    it.remove();
+                }
+                if (out == null) {
+                    out = new ArrayList<>();
+                }
+                out.add(e);
+            }
+        }
+        return out;
     }
 
     /** C6: тик встал в очередь мира */
     void tickAdded(NextTickListEntry e) {
-        tickIndex.add(e, ((WorldServerTicksAccessor) world).eh$tickTree());
+        if (tickIndexOn) {
+            tickIndex.add(e, ((WorldServerTicksAccessor) world).eh$tickTree());
+        }
     }
 
     /** C6: тик снят с очереди мира перед исполнением */
     void tickRemoved(NextTickListEntry e) {
-        tickIndex.remove(e);
+        if (tickIndexOn) {
+            tickIndex.remove(e);
+        }
     }
 
     /** C6: тик у края загруженного ждёт: обратно в очередь через delay тиков */
@@ -814,7 +849,10 @@ public final class CubicWorld {
                 break;
             }
         }
-        boolean cubeTicks = tickIndex.has(cube.cx, cube.cy, cube.cz);
+        // Без индекса — как до C6: любая очередь тиков мира — повод записать куб
+        boolean cubeTicks = tickIndexOn ? tickIndex.has(cube.cx, cube.cy, cube.cz)
+            : !((WorldServerTicksAccessor) world).eh$tickTree()
+                .isEmpty();
         if (cube.dirty || leaving != null || hasTiles || cubeTicks || cube.masksStale) {
             saveCube(col, cube, true);
         }
@@ -1129,7 +1167,7 @@ public final class CubicWorld {
             return out;
         }
         Set<Integer> seen = new java.util.HashSet<>();
-        for (Object o : world.playerEntities) {
+        for (Object o : viewPlayers()) {
             EntityPlayer pl = (EntityPlayer) o;
             seen.add(pl.getEntityId());
             double[] m = motion.get(pl.getEntityId());
@@ -1156,6 +1194,25 @@ public final class CubicWorld {
         }
         motion.keySet()
             .retainAll(seen);
+        return out;
+    }
+
+    /** Игроки мира по списку сервера: и те, кого моды снимают с world.playerEntities на время тика */
+    List<EntityPlayer> viewPlayers() {
+        MinecraftServer s = MinecraftServer.getServer();
+        List<EntityPlayer> out = new ArrayList<>();
+        if (s == null || s.getConfigurationManager() == null) {
+            for (Object o : world.playerEntities) {
+                out.add((EntityPlayer) o);
+            }
+            return out;
+        }
+        for (Object o : s.getConfigurationManager().playerEntityList) {
+            EntityPlayer p = (EntityPlayer) o;
+            if (p.worldObj == world) {
+                out.add(p);
+            }
+        }
         return out;
     }
 

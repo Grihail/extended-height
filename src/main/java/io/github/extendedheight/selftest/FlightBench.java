@@ -178,6 +178,8 @@ public final class FlightBench {
     private long joinNanos;
     private int ticksAtJoin = -1;
     private final int readyTimeoutTicks;
+    /** Стоянка через серверный /tp над местом входа, без удержания камеры */
+    private final boolean hoverTp = Boolean.parseBoolean(SelfTest.property("hoverTp", "false"));
 
     // ---- данные клиентского потока ----
     private long lastFrame;
@@ -669,7 +671,8 @@ public final class FlightBench {
         Minecraft mc = Minecraft.getMinecraft();
         if (event.phase == TickEvent.Phase.START) {
             // Позиция до обновления игрока: пакет движения этого тика несёт её на сервер
-            if ((state == State.WARM || state == State.MOVE) && mc.thePlayer != null) {
+            if ((state == State.WARM || state == State.MOVE) && mc.thePlayer != null
+                && !(hoverTp && "hover".equals(segments.get(segIndex).name))) {
                 Segment s = segments.get(segIndex);
                 int t = state == State.MOVE ? moveTick : 0;
                 place(mc.thePlayer, s.x(t), s.y(t), s.z(t), yawAt(s, t), pitchAt(s, t));
@@ -956,6 +959,17 @@ public final class FlightBench {
             case MOVE:
                 moveTick++;
                 Segment s = segments.get(segIndex);
+                if (hoverTp && "hover".equals(s.name) && (moveTick == 100 || moveTick == 200)) {
+                    // Сценарий /tp: 5 с режима наблюдателя, затем творческий
+                    String mode = moveTick == 100 ? "spectator" : "creative";
+                    serverTasks.add(() -> {
+                        MinecraftServer srv = MinecraftServer.getServer();
+                        EntityPlayerMP p = (EntityPlayerMP) srv.getConfigurationManager().playerEntityList.get(0);
+                        srv.getCommandManager()
+                            .executeCommand(srv, "gamemode " + mode + " " + p.getCommandSenderName());
+                    });
+                    report.info("flight hover: gamemode " + mode);
+                }
                 if (moveTick % 100 == 0) {
                     diag(mc, s.name + " t=" + moveTick / 20 + "s");
                 }
@@ -1032,8 +1046,23 @@ public final class FlightBench {
     private void beginSegment(Minecraft mc, int i) {
         segIndex = i;
         Segment s = segments.get(i);
-        // Новая область: телепорт клиентского игрока, сервер следует по пакетам движения
-        place(mc.thePlayer, s.startX, s.startY, s.startZ, s.yaw, s.pitch);
+        if (hoverTp && "hover".equals(s.name)) {
+            // Как /tp игрока: сервер переносит его по высоте над местом входа
+            double tx = Double.parseDouble(SelfTest.property("hoverX", String.valueOf(mc.thePlayer.posX))),
+                tz = mc.thePlayer.posZ, ty = s.startY;
+            serverTasks.add(() -> {
+                EntityPlayerMP p = (EntityPlayerMP) MinecraftServer.getServer()
+                    .getConfigurationManager().playerEntityList.get(0);
+                p.mountEntity(null);
+                MinecraftServer.getServer()
+                    .getCommandManager()
+                    .executeCommand(MinecraftServer.getServer(), "gamemode survival " + p.getCommandSenderName());
+                p.playerNetServerHandler.setPlayerLocation(tx, ty, tz, p.rotationYaw, p.rotationPitch);
+            });
+        } else {
+            // Новая область: телепорт клиентского игрока, сервер следует по пакетам движения
+            place(mc.thePlayer, s.startX, s.startY, s.startZ, s.yaw, s.pitch);
+        }
         phaseTag = s.index * 2;
         cpuAtWarm = cpuSnapshot();
         setState(State.WARM);

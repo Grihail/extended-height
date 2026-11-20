@@ -131,6 +131,31 @@ public class MixinPlugin implements IMixinConfigPlugin {
         }
     }
 
+    /** Методы WorldServer, где встал обработчик eh$tickAdded (нужно 2) */
+    private static volatile int tickAddedWired;
+
+    /** Индекс тиков по кубам кубического мира: вставка встала в оба метода постановки тика */
+    public static boolean tickIndexWired() {
+        return tickAddedWired >= 2;
+    }
+
+    /** Сколько методов цели вызывают обработчик name */
+    private static int countHandlerCalls(ClassNode target, String name) {
+        int n = 0;
+        for (MethodNode m : target.methods) {
+            for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn instanceof MethodInsnNode) {
+                    String s = ((MethodInsnNode) insn).name;
+                    if (s.equals(name) || s.endsWith("$" + name)) {
+                        n++;
+                        break;
+                    }
+                }
+            }
+        }
+        return n;
+    }
+
     /** Distant Horizons (бэкпорт GTNH): миксины compat.dh на его обёртки чанка и уровня */
     private static final boolean DISTANT_HORIZONS = MixinPlugin.class
         .getResource("/com/seibel/distanthorizons/common/wrappers/chunk/ChunkWrapper.class") != null;
@@ -224,6 +249,17 @@ public class MixinPlugin implements IMixinConfigPlugin {
     public void postApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {
         if (mixinClassName.contains(".client.angelica.")) {
             checkAngelicaCubic(targetClass, mixinClassName);
+        }
+        if (mixinClassName.endsWith(".cubic.MixinWorldServerCubic")) {
+            tickAddedWired = countHandlerCalls(targetClass, "eh$tickAdded");
+            if (!tickIndexWired()) {
+                // Чужой мод (например, индекс тиков Hodgepodge) уже занял TreeSet.add: индекс выключен
+                LogManager.getLogger("extendedheight")
+                    .warn(
+                        "Cubic worlds: per-cube scheduled tick index is off ({}/2 hooks applied, another mod redirects "
+                            + "WorldServer TreeSet.add); cube save scans the tick queue instead",
+                        tickAddedWired);
+            }
         }
         if (mixinClassName.endsWith(".early.MixinSpawnerAnimals") && !hodgepodgeSpawningPresent()) {
             for (MethodNode method : targetClass.methods) {

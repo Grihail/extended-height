@@ -31,7 +31,7 @@ public abstract class MixinNetHandlerPlayServerCubic {
     @Shadow
     public EntityPlayerMP playerEntity;
 
-    @Inject(method = "sendPacket", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    @Inject(method = "sendPacket", at = @At("HEAD"), cancellable = true, require = 0, allow = 1)
     private void eh$cubicPackets(Packet packet, CallbackInfo ci) {
         if (packet instanceof S01PacketJoinGame || packet instanceof S07PacketRespawn) {
             SPacketCubicWorlds table = SPacketCubicWorlds.forServer();

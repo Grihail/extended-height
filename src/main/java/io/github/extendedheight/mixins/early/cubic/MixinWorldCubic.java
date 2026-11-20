@@ -33,7 +33,7 @@ public abstract class MixinWorldCubic {
     @Redirect(
         method = "blockExists",
         at = @At(value = "INVOKE", target = "Lnet/minecraft/world/World;chunkExists(II)Z"),
-        require = 1,
+        require = 0,
         allow = 1)
     private boolean eh$blockCubeExists(World self, int cx, int cz, @Local(argsOnly = true, ordinal = 1) int y) {
         Object cubic = ((ICubicWorld) self).eh$cubic();
@@ -44,7 +44,7 @@ public abstract class MixinWorldCubic {
     @Redirect(
         method = "checkChunksExist",
         at = @At(value = "INVOKE", target = "Lnet/minecraft/world/World;chunkExists(II)Z"),
-        require = 1,
+        require = 0,
         allow = 1)
     private boolean eh$columnCubesExist(World self, int cx, int cz, @Local(argsOnly = true, ordinal = 1) int minY,
         @Local(argsOnly = true, ordinal = 4) int maxY) {
@@ -53,7 +53,7 @@ public abstract class MixinWorldCubic {
     }
 
     /** C4: ванильный пересвет клетки на сервере не работает — проверка по правилу; клиент (C5) — ванильный путь */
-    @Inject(method = "updateLightByType", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    @Inject(method = "updateLightByType", at = @At("HEAD"), cancellable = true, require = 0, allow = 1)
     private void eh$cubeLight(EnumSkyBlock type, int x, int y, int z, CallbackInfoReturnable<Boolean> cir) {
         Object cubic = ((ICubicWorld) this).eh$cubic();
         if (cubic != null && CubicHooks.checkLight(cubic, type, x, y, z)) {
@@ -65,7 +65,7 @@ public abstract class MixinWorldCubic {
     @Redirect(
         method = { "getCollidingBoundingBoxes", "func_147461_a" },
         at = @At(value = "INVOKE", target = "Lnet/minecraft/world/World;blockExists(III)Z"),
-        require = 2,
+        require = 0,
         allow = 2)
     private boolean eh$collisionColumn(World self, int x, int y, int z) {
         Object cubic = ((ICubicWorld) self).eh$cubic();
@@ -76,7 +76,7 @@ public abstract class MixinWorldCubic {
     @Redirect(
         method = { "getCollidingBoundingBoxes", "func_147461_a" },
         at = @At(value = "INVOKE", target = "Lnet/minecraft/world/World;getBlock(III)Lnet/minecraft/block/Block;"),
-        require = 2,
+        require = 0,
         allow = 2)
     private Block eh$collisionBlock(World self, int x, int y, int z) {
         Object cubic = ((ICubicWorld) self).eh$cubic();
@@ -84,7 +84,7 @@ public abstract class MixinWorldCubic {
     }
 
     /** C5: поверхность для спавна игрока на сервере — по верху неба колонки (окно 0…255 дало бы y = -1) */
-    @Inject(method = "getTopSolidOrLiquidBlock", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    @Inject(method = "getTopSolidOrLiquidBlock", at = @At("HEAD"), cancellable = true, require = 0, allow = 1)
     private void eh$topSolid(int x, int z, CallbackInfoReturnable<Integer> cir) {
         Object cubic = ((ICubicWorld) this).eh$cubic();
         if (cubic != null) {
@@ -100,7 +100,7 @@ public abstract class MixinWorldCubic {
         method = "markAndNotifyBlock",
         at = @At(value = "INVOKE", target = "Lnet/minecraft/world/chunk/Chunk;func_150802_k()Z", remap = true),
         remap = false,
-        require = 1,
+        require = 0,
         allow = 1)
     private boolean eh$cubeSendable(Chunk chunk) {
         return ((ICubicChunk) chunk).eh$cubic() != null || chunk.func_150802_k();
@@ -110,7 +110,7 @@ public abstract class MixinWorldCubic {
     @Redirect(
         method = "setBlockMetadataWithNotify",
         at = @At(value = "INVOKE", target = "Lnet/minecraft/world/chunk/Chunk;func_150802_k()Z"),
-        require = 1,
+        require = 0,
         allow = 1)
     private boolean eh$cubeSendableMeta(Chunk chunk) {
         return ((ICubicChunk) chunk).eh$cubic() != null || chunk.func_150802_k();
@@ -120,7 +120,7 @@ public abstract class MixinWorldCubic {
     @Redirect(
         method = "notifyBlockOfNeighborChange",
         at = @At(value = "INVOKE", target = "Lnet/minecraft/world/World;getBlock(III)Lnet/minecraft/block/Block;"),
-        require = 1,
+        require = 0,
         allow = 1)
     private Block eh$neighborNoLoad(World self, int x, int y, int z) {
         Object cubic = ((ICubicWorld) self).eh$cubic();
@@ -131,7 +131,7 @@ public abstract class MixinWorldCubic {
     @Redirect(
         method = "getBiomeGenForCoordsBody",
         at = @At(value = "INVOKE", target = "Lnet/minecraft/world/World;blockExists(III)Z"),
-        require = 1,
+        require = 0,
         allow = 1)
     private boolean eh$biomeColumn(World self, int x, int y, int z) {
         Object cubic = ((ICubicWorld) self).eh$cubic();
@@ -142,7 +142,7 @@ public abstract class MixinWorldCubic {
     @Redirect(
         method = "updateEntityWithOptionalForce",
         at = @At(value = "INVOKE", target = "Lnet/minecraft/world/World;chunkExists(II)Z", ordinal = 1),
-        require = 1,
+        require = 0,
         allow = 1)
     private boolean eh$entityCubeReady(World self, int cx, int cz, @Local(argsOnly = true) Entity entity) {
         Object cubic = ((ICubicWorld) self).eh$cubic();
@@ -153,7 +153,7 @@ public abstract class MixinWorldCubic {
     @Redirect(
         method = "spawnEntityInWorld",
         at = @At(value = "INVOKE", target = "Lnet/minecraft/world/World;chunkExists(II)Z"),
-        require = 1,
+        require = 0,
         allow = 1)
     private boolean eh$spawnCubeReady(World self, int cx, int cz, @Local(argsOnly = true) Entity entity) {
         Object cubic = ((ICubicWorld) self).eh$cubic();
@@ -164,7 +164,7 @@ public abstract class MixinWorldCubic {
     @Redirect(
         method = "updateEntityWithOptionalForce",
         at = @At(value = "INVOKE", target = "Lnet/minecraft/world/World;checkChunksExist(IIIIII)Z"),
-        require = 1,
+        require = 0,
         allow = 1)
     private boolean eh$entityCubesExist(World self, int minX, int minY, int minZ, int maxX, int maxY, int maxZ,
         @Local(argsOnly = true) Entity entity) {
