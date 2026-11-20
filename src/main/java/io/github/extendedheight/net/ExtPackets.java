@@ -72,7 +72,9 @@ public final class ExtPackets {
         registerOne(play.func_150753_a(), byClass, C_DIGGING, CPacketExtDigging.class, "CLIENT->SERVER");
         registerOne(play.func_150753_a(), byClass, C_PLACEMENT, CPacketExtPlacement.class, "CLIENT->SERVER");
         // C5: пакеты кубического мира
-        CubicPackets.register(play.func_150755_b(), byClass);
+        CubicPackets.register(play.func_150755_b(), play.func_150753_a(), byClass);
+        // C7: свои пакеты для y вне short и байта (S24, S35, S33, S0A, C12)
+        ShortYPackets.register(play.func_150755_b(), play.func_150753_a(), byClass);
     }
 
     @SuppressWarnings({ "unchecked", "rawtypes" })
@@ -133,6 +135,12 @@ public final class ExtPackets {
     /** Меняет ванильные пакеты с неподходящим y на расширенные, только если мир отправителя расширенный */
     public static Packet onOutbound(INetHandler handler, Packet packet) {
         Class<?> type = packet.getClass();
+        // C7: short и байт y в кубическом мире
+        Packet wide = ShortYPackets.swap(handler, packet);
+        if (wide != null) {
+            packet = wide;
+            type = packet.getClass();
+        }
         if (type == S23PacketBlockChange.class) {
             if (handler instanceof NetHandlerPlayServer) {
                 S23PacketBlockChange p = (S23PacketBlockChange) packet;

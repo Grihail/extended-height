@@ -61,6 +61,7 @@ final class CubicGenTests {
     static final class WindowProbe implements IWorldGenerator {
 
         static int calls;
+        static int height, topSolid, precipitation;
 
         @Override
         public void generate(Random random, int chunkX, int chunkZ, World world, IChunkProvider generator,
@@ -69,6 +70,13 @@ final class CubicGenTests {
                 return;
             }
             calls++;
+            // C7: высоты, которые видит чужой генератор, — только в колонке опыта (остальные populate не трогаем)
+            if (chunkX == 40 && chunkZ == 40) {
+                int px = (chunkX << 4) + 8, pz = (chunkZ << 4) + 8;
+                height = world.getHeightValue(px, pz);
+                topSolid = world.getTopSolidOrLiquidBlock(px, pz);
+                precipitation = world.getPrecipitationHeight(px, pz);
+            }
             for (int y : new int[] { -5, 100, 300 }) {
                 world.setBlock((chunkX << 4) + 8, y, (chunkZ << 4) + 8, Blocks.glass, 0, 2);
             }
@@ -461,6 +469,33 @@ final class CubicGenTests {
                 + high
                 + ", windowDrops +"
                 + (cw.windowDrops - drops0));
+        // C7: вне populate — правда; в populate — то же, если внутри окна, иначе «нет поверхности» (0, -1, -1)
+        int realHeight = w.getHeightValue(x, z), realTop = w.getTopSolidOrLiquidBlock(x, z),
+            realRain = w.getPrecipitationHeight(x, z);
+        // Верх столбика по индексу и подсказке генератора: вне окна — «нет поверхности»
+        int[] tops = cw.peekColumn(x0, z0)
+            .skyTops();
+        int top = tops == null ? 0 : tops[8 << 4 | 8];
+        boolean outside = top == io.github.extendedheight.core.cubic.SurfaceIndex.NONE || top < 0 || top > 15;
+        int expHeight = outside || realHeight > 255 ? 0 : realHeight;
+        int expTop = outside || realTop < 0 || realTop > 255 ? -1 : realTop;
+        int expRain = outside || realRain < 0 || realRain > 255 ? -1 : realRain;
+        t.check(
+            "foreign populate sees heights inside the 0..255 window or 'no surface' (0 / -1 / -1)",
+            WindowProbe.height == expHeight && WindowProbe.topSolid == expTop && WindowProbe.precipitation == expRain,
+            "populate " + WindowProbe.height
+                + "/"
+                + WindowProbe.topSolid
+                + "/"
+                + WindowProbe.precipitation
+                + ", real "
+                + realHeight
+                + "/"
+                + realTop
+                + "/"
+                + realRain
+                + ", top cube "
+                + top);
     }
 
     // ---- 5. полёт ----

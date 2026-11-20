@@ -167,7 +167,12 @@ public class SPacketCubes extends Packet implements ExtPackets.IExtPacket {
 
     @Override
     public void processPacket(INetHandler handler) {
-        CubicClientHandler.handleCubes(this);
+        try {
+            CubicClientHandler.handleCubes(this);
+        } finally {
+            // C7: подтверждение и для отброшенного пакета: иначе сервер ждал бы вечно
+            CubicClientHandler.ackCubes(raw == null ? 0 : raw.length);
+        }
     }
 
     @Override

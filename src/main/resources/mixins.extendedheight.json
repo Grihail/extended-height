@@ -117,6 +117,7 @@
     "early.client.MixinWorldClientInit",
     "early.client.MixinWorldClientLight",
     "early.client.MixinWorldClientVoid",
+    "early.client.MixinWorldRendererWait",
     "early.client.angelica.MixinAngelicaRenderSectionManager",
     "early.client.angelica.MixinCeleritasWorldRenderer",
     "early.client.angelica.MixinClonedChunkSection",
@@ -124,6 +125,7 @@
     "early.client.angelica.MixinRenderSectionManagerCubic",
     "early.client.angelica.MixinRenderGlobalSkyCubic",
     "early.client.angelica.MixinEntityRendererFogCubic",
+    "early.client.angelica.MixinRenderGlobalCapCubic",
     "early.compat.dh.MixinDhClientLevelWrapper",
     "early.client.WorldClientAccessor"
   ],

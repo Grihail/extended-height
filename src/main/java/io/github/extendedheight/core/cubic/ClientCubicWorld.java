@@ -55,18 +55,23 @@ public final class ClientCubicWorld {
         CubicColumn col = new CubicColumn(this, chunk);
         chunk.isLightPopulated = true;
         chunk.isTerrainPopulated = true;
-        columns.put(ChunkCoordIntPair.chunkXZ2Int(col.cx, col.cz), col);
+        columns.put(colKey(col.cx, col.cz), col);
         lastCol = null;
         return col;
     }
 
     /** Колонка клиента или null (не пришла) */
+    /** C7: ключ колонки с перемешанными битами: у chunkXZ2Int хеш Long — x ^ z, корзины вырождались в деревья */
+    private static long colKey(int cx, int cz) {
+        return ChunkCoordIntPair.chunkXZ2Int(cx, cz) * 0x9E3779B97F4A7C15L;
+    }
+
     public CubicColumn peekColumn(int cx, int cz) {
         CubicColumn c = lastCol;
         if (c != null && c.cx == cx && c.cz == cz) {
             return c;
         }
-        c = columns.get(ChunkCoordIntPair.chunkXZ2Int(cx, cz));
+        c = columns.get(colKey(cx, cz));
         if (c != null) {
             lastCol = c;
         }
@@ -233,7 +238,7 @@ public final class ClientCubicWorld {
                 renderTracker.cubeUnloaded(c.cx, c.cy, c.cz);
             }
         }
-        long key = ChunkCoordIntPair.chunkXZ2Int(col.cx, col.cz);
+        long key = colKey(col.cx, col.cz);
         if (columns.get(key) == col) {
             columns.remove(key);
         }

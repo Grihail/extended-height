@@ -172,7 +172,8 @@ public final class CubePipeline {
 
     /** Подсказки и биомы колонки (любой поток) */
     ColumnInfo column(int cx, int cz) {
-        long k = ChunkCoordIntPair.chunkXZ2Int(cx, cz);
+        // Перемешанный ключ: у chunkXZ2Int хеш Long — x ^ z
+        long k = ChunkCoordIntPair.chunkXZ2Int(cx, cz) * 0x9E3779B97F4A7C15L;
         ColumnInfo c = columns.get(k);
         if (c == null) {
             byte[] b = new byte[256];

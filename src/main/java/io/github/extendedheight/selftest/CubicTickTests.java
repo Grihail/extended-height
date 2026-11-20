@@ -86,6 +86,8 @@ final class CubicTickTests {
             mobSpawn();
             tickets();
             hintCheck();
+            windowContract();
+            yLimit();
         } finally {
             if (player != null) {
                 w.playerEntities.remove(player);
@@ -767,5 +769,100 @@ final class CubicTickTests {
                 (System.nanoTime() - t0) / 1e6,
                 g.getClass()
                     .getSimpleName()));
+    }
+    // ---- C7: окно 0…255 для чужих модов (проект, 8.1) и предел Y ----
+
+    /** Ответы вызовов таблицы 8.1 у точки на y = 3000 (над корнями всё пусто) */
+    private void windowContract() {
+        move(X0 + 8.5, Y0, Z0 + 8.5);
+        // Свободная колонка вдали от шахт, часов и сундуков других сценариев
+        int x = X0 - 40, z = Z0 - 40;
+        net.minecraft.world.chunk.Chunk ch = w.getChunkFromBlockCoords(x, z);
+        boolean heights = w.getHeight() == 256 && w.provider.getHeight() == 256 && w.provider.getActualHeight() == 256;
+        t.check(
+            "8.1: World.getHeight, WorldProvider.getHeight and getActualHeight are 256",
+            heights,
+            w.getHeight() + "/" + w.provider.getHeight() + "/" + w.provider.getActualHeight());
+        // Точка y = 3020: блок ставится и читается, видна правда о небе и осадках
+        int top = Y0 + 20;
+        w.setBlock(x, top, z, Blocks.stone, 0, 3);
+        boolean placed = w.getBlock(x, top, z) == Blocks.stone;
+        boolean sky = w.canBlockSeeTheSky(x + 4, Y0 + 5, z) && !w.canBlockSeeTheSky(x, Y0 + 5, z);
+        int rain = w.getPrecipitationHeight(x, z), solid = w.getTopSolidOrLiquidBlock(x, z);
+        t.check(
+            "8.1: getBlock/setBlock at y 3020, canBlockSeeTheSky, getPrecipitationHeight, getTopSolidOrLiquidBlock tell the truth",
+            placed && sky && rain == top + 1 && solid == top + 1,
+            "placed " + placed
+                + ", sky "
+                + sky
+                + ", precipitation "
+                + rain
+                + ", top solid "
+                + solid
+                + ", expected "
+                + (top + 1));
+        int hv = w.getHeightValue(x, z), seg = ch.getTopFilledSegment();
+        int[] hm = ch.heightMap;
+        int hmMin = Integer.MAX_VALUE, hmMax = Integer.MIN_VALUE;
+        for (int v : hm) {
+            hmMin = Math.min(hmMin, v);
+            hmMax = Math.max(hmMax, v);
+        }
+        t.check(
+            "8.1: getHeightValue and heightMap inside 0..256, getTopFilledSegment inside 0..240, storage array is the 16-section window",
+            hv >= 0 && hv <= 256
+                && hmMin >= 0
+                && hmMax <= 256
+                && seg >= 0
+                && seg <= 240
+                && (seg & 15) == 0
+                && ch.getBlockStorageArray().length == 16
+                && ch.entityLists.length == 16,
+            "height " + hv
+                + ", heightMap "
+                + hmMin
+                + ".."
+                + hmMax
+                + ", top segment "
+                + seg
+                + ", storage "
+                + ch.getBlockStorageArray().length
+                + ", entity lists "
+                + ch.entityLists.length);
+        int farCy = 1_000_000;
+        boolean exists = w.blockExists(x, Y0, z) && !w.blockExists(x, farCy << 4, z)
+            && w.checkChunksExist(x, Y0 - 4, z, x, Y0 + 4, z)
+            && !w.checkChunksExist(x, Y0, z, x, Y0 + 4000, z);
+        t.check(
+            "8.1: blockExists and checkChunksExist answer 'are the cubes loaded'",
+            exists && cw.peekCube(x >> 4, farCy, z >> 4) == null,
+            exists);
+        double voidY = CubicHooks.voidY(cw);
+        t.check("8.1: death in the void only 64 blocks below the Y limit", voidY == cw.minCubeY * 16.0 - 64, voidY);
+        w.setBlock(x, top, z, Blocks.air, 0, 3);
+        String wide = io.github.extendedheight.net.ShortYPackets.roundTripCheck();
+        t.check("C7: S24, S35, S33, S0A and C12 with y = 5 000 000 survive write and read", wide == null, wide);
+    }
+
+    /** Предел Y сверху: сущность за ним удаляется, игрок встаёт под границу */
+    private void yLimit() {
+        int topY = cw.maxCubeYExcl << 4;
+        long rem0 = cw.limitRemovals, cl0 = cw.limitClamps;
+        EntityPig pig = new EntityPig(w);
+        pig.setLocationAndAngles(X0 + 8.5, topY + 10, Z0 + 8.5, 0, 0);
+        pig.forceSpawn = true;
+        w.spawnEntityInWorld(pig);
+        for (int i = 0; i < 5; i++) {
+            tick(false, true);
+        }
+        double px = player.posX, py = player.posY, pz = player.posZ;
+        player.setPosition(px, topY + 5, pz);
+        CubicHooks.enforceTopLimit(cw, player);
+        double clamped = player.posY;
+        player.setPosition(px, py, pz);
+        t.check(
+            "Y limit: an entity above the limit is removed, a player is put back 2 blocks below it",
+            pig.isDead && cw.limitClamps > cl0 && clamped == topY - 2,
+            "pig dead " + pig.isDead + ", removals +" + (cw.limitRemovals - rem0) + ", player y " + clamped);
     }
 }

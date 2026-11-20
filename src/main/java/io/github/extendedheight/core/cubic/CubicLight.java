@@ -91,7 +91,8 @@ public final class CubicLight implements CubePipeline.SkyView {
     }
 
     private static long key(int cx, int cz) {
-        return ChunkCoordIntPair.chunkXZ2Int(cx, cz);
+        // C7: перемешанный ключ — у chunkXZ2Int хеш Long равен x ^ z
+        return ChunkCoordIntPair.chunkXZ2Int(cx, cz) * 0x9E3779B97F4A7C15L;
     }
 
     /** Рабочие потоки: верх неба колонки мира или null — колонки нет (конвейер берёт подсказку) */

@@ -49,6 +49,8 @@ public final class PlayerCubeMap {
     // ---- счётчики ----
     public long cubesSent, cubesResent, bytesSent, columnsSent, topsSent, cubesUnloaded, columnsUnloaded, changePackets,
         changeResends, lightResends, scans, sendNanos;
+    /** C7: тиков, когда отправка ждала клиента; подтверждений; наибольшее в пути; пустых кубов без массивов */
+    public long throttledTicks, acks, maxInFlight, airCompacted;
 
     PlayerCubeMap(CubicWorld w) {
         this.w = w;
@@ -109,9 +111,13 @@ public final class PlayerCubeMap {
         /** C6: коробка с слоями впереди: x0, x1, y0, y1, z0, z1 */
         int bx0, bx1, by0, by1, bz0, bz1;
         long seenInsertions = -1, seenPopulates = -1;
+        /** C7: обход отложен — клиент не подтвердил прошлые кубы */
+        boolean throttled;
         int staleCount;
         /** Прошлый обход упёрся в бюджет */
         boolean more;
+        /** C7: байт кубов в пути к клиенту (отправлено минус подтверждено) */
+        long inFlight;
 
         Viewer(EntityPlayerMP player) {
             this.player = player;
@@ -130,6 +136,11 @@ public final class PlayerCubeMap {
             this.cy = cy;
             this.cz = cz;
         }
+    }
+
+    /** C7: ключ колонки с перемешанными битами (хеш Long от chunkXZ2Int — x ^ z, много совпадений) */
+    static long colKey(int cx, int cz) {
+        return ChunkCoordIntPair.chunkXZ2Int(cx, cz) * 0x9E3779B97F4A7C15L;
     }
 
     /** Вертикальная дальность игрока: ключ конфига (или H), не больше дальности клиента */
@@ -171,7 +182,7 @@ public final class PlayerCubeMap {
         int n = 0;
         for (int cx = pcx - r; cx <= pcx + r; cx++) {
             for (int cz = pcz - r; cz <= pcz + r; cz++) {
-                Sent s = vw == null ? null : vw.columns.get(ChunkCoordIntPair.chunkXZ2Int(cx, cz));
+                Sent s = vw == null ? null : vw.columns.get(colKey(cx, cz));
                 for (int cy = pcy + dy0; cy <= pcy + dy1; cy++) {
                     if (w.isValidCubeY(cy) && (s == null || s.indexOf(cy) < 0)) {
                         n++;
@@ -258,6 +269,7 @@ public final class PlayerCubeMap {
         boolean newColumns = sendColumns(vw);
         if (moved || newColumns
             || vw.more
+            || vw.throttled
             || vw.staleCount > 0
             || vw.seenInsertions != w.insertions
             || vw.seenPopulates != w.windowPopulates) {
@@ -326,7 +338,7 @@ public final class PlayerCubeMap {
                 if (col == null) {
                     continue;
                 }
-                long key = ChunkCoordIntPair.chunkXZ2Int(cx, cz);
+                long key = colKey(cx, cz);
                 Sent s = vw.columns.get(key);
                 int[] tops = col.skyTops();
                 if (s == null) {
@@ -349,6 +361,13 @@ public final class PlayerCubeMap {
 
     /** Кубы коробки, которых у игрока нет или которые устарели: по взгляду, в пределах бюджета */
     private void sendCubes(Viewer vw) {
+        long cap = inFlightCap();
+        vw.throttled = vw.inFlight >= cap;
+        if (vw.throttled) {
+            // Клиент не успевает: не копим пакеты у него, ждём подтверждений
+            throttledTicks++;
+            return;
+        }
         scans++;
         EntityPlayerMP p = vw.player;
         double[] m = w.motionOf(p);
@@ -357,7 +376,7 @@ public final class PlayerCubeMap {
         int n = 0;
         for (int cx = vw.bx0; cx <= vw.bx1; cx++) {
             for (int cz = vw.bz0; cz <= vw.bz1; cz++) {
-                Sent s = vw.columns.get(ChunkCoordIntPair.chunkXZ2Int(cx, cz));
+                Sent s = vw.columns.get(colKey(cx, cz));
                 if (s == null) {
                     continue;
                 }
@@ -405,8 +424,13 @@ public final class PlayerCubeMap {
             int i = (int) candKey[k];
             Cube c = candCube[i];
             ExtendedBlockStorage ebs = c.storage();
+            if (ebs != null && isOpenAir(c, ebs)) {
+                // Пустой куб под открытым небом клиент светит сам: без массивов
+                ebs = null;
+                airCompacted++;
+            }
             int bytes = SPacketCubes.cubeBytes(ebs);
-            if (sent > 0 && used + bytes > budget) {
+            if (sent > 0 && (used + bytes > budget || vw.inFlight + used + bytes > cap)) {
                 break;
             }
             Sent s = candSent[i];
@@ -423,13 +447,10 @@ public final class PlayerCubeMap {
             sent++;
             collectTiles(c);
             if (builder.isFull()) {
-                send(vw, builder.build());
+                sendCubesPacket(vw, builder.build());
             }
         }
-        SPacketCubes last = builder.build();
-        if (last != null) {
-            send(vw, last);
-        }
+        sendCubesPacket(vw, builder.build());
         for (Packet tp : tilePackets) {
             send(vw, tp);
         }
@@ -442,6 +463,64 @@ public final class PlayerCubeMap {
         vw.more = sent < n;
         cubesSent += sent;
         bytesSent += used;
+    }
+
+    /** C7: предел байт в пути к одному клиенту — 8 бюджетов тика, не меньше 4 МиБ */
+    static long inFlightCap() {
+        return Math.max(4L << 20, 8L * EhConfig.cubicSendBudgetKb * 1024L);
+    }
+
+    /** Пакет кубов: его байты в пути, пока клиент не подтвердит */
+    private void sendCubesPacket(Viewer vw, SPacketCubes p) {
+        if (p == null) {
+            return;
+        }
+        if (vw.player.playerNetServerHandler != null) {
+            // Без сети (игрок стенда) пакет никуда не уходит и подтверждения не будет
+            vw.inFlight += p.raw.length;
+            maxInFlight = Math.max(maxInFlight, vw.inFlight);
+        }
+        send(vw, p);
+    }
+
+    /** C7: клиент обработал пакет кубов */
+    void ack(EntityPlayerMP p, int bytes) {
+        Viewer vw = viewers.get(p);
+        if (vw != null) {
+            vw.inFlight = Math.max(0, vw.inFlight - bytes);
+        }
+        acks++;
+    }
+
+    /** Пустой куб без света блоков, в небе 15 выше верха колонки: клиент посветит его сам */
+    private boolean isOpenAir(Cube c, ExtendedBlockStorage ebs) {
+        if (!ebs.isEmpty() || ebs.getSkylightArray() == null) {
+            return false;
+        }
+        CubicColumn col = w.peekColumn(c.cx, c.cz);
+        if (col == null) {
+            return false;
+        }
+        int[] tops = col.skyTops();
+        if (tops == null) {
+            return false;
+        }
+        for (int t : tops) {
+            if (t != CubicLight.NONE && t >= c.cy) {
+                return false;
+            }
+        }
+        for (byte b : ebs.getBlocklightArray().data) {
+            if (b != 0) {
+                return false;
+            }
+        }
+        for (byte b : ebs.getSkylightArray().data) {
+            if (b != (byte) 0xFF) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Пакеты описания тайлов куба: после данных куба */
@@ -474,7 +553,7 @@ public final class PlayerCubeMap {
         if (viewers.isEmpty()) {
             return;
         }
-        long key = ChunkCoordIntPair.chunkXZ2Int(cube.cx, cube.cz);
+        long key = colKey(cube.cx, cube.cz);
         for (Viewer vw : viewers.values()) {
             Sent s = vw.columns.get(key);
             int i = s == null ? -1 : s.indexOf(cube.cy);
@@ -522,7 +601,7 @@ public final class PlayerCubeMap {
             if (cube == null) {
                 continue;
             }
-            long key = ChunkCoordIntPair.chunkXZ2Int(ch.cx, ch.cz);
+            long key = colKey(ch.cx, ch.cz);
             SPacketCubeBlocks packet = null;
             for (Viewer vw : viewers.values()) {
                 Sent s = vw.columns.get(key);
@@ -593,6 +672,14 @@ public final class PlayerCubeMap {
             + changePackets
             + ", scans "
             + scans
+            + ", throttled "
+            + throttledTicks
+            + ", acks "
+            + acks
+            + ", max in flight KB "
+            + (maxInFlight >> 10)
+            + ", open air "
+            + airCompacted
             + String.format(java.util.Locale.ROOT, ", %.1f ms", sendNanos / 1e6);
     }
 }

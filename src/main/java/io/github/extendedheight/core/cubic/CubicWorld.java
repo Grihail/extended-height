@@ -133,6 +133,8 @@ public final class CubicWorld {
     public long entityDefers;
     /** C6: спавн сущности в незагруженный куб отклонён */
     public long spawnRefused;
+    /** C7: игроков возвращено под предел Y, сущностей удалено за ним */
+    public long limitClamps, limitRemovals;
     /** C6: кубы, сгенерированные для точки появления игрока */
     public long spawnPointGenerates;
     /** Кубы, которые главный поток ждал от конвейера (запасной путь) */
@@ -1220,6 +1222,12 @@ public final class CubicWorld {
                 out.add(p);
             }
         }
+        // C7: игроки мира не из списка сервера (FakePlayer стенда и модов) — тоже точки обзора
+        for (Object o : world.playerEntities) {
+            if (!out.contains(o)) {
+                out.add((EntityPlayer) o);
+            }
+        }
         return out;
     }
 
@@ -1516,9 +1524,22 @@ public final class CubicWorld {
         return populating;
     }
 
-    /** Высота для чужого populate — внутри окна 0…255, чтобы запись по ней не отбрасывалась */
-    public int windowHeight(int y) {
-        return populating ? Math.max(0, Math.min(255, y)) : y;
+    /** Высота для чужого populate: поверхность вне окна 0…255 — «нет поверхности» (none), как в пустом мире */
+    public int windowHeight(int y, int none) {
+        return populating && (y < 0 || y > 255) ? none : y;
+    }
+
+    /** C7: идёт чужой populate, а верх столбика (индекс и подсказка генератора) вне окна 0…255 или его нет */
+    public boolean surfaceOutsideWindow(CubicColumn col, int x, int z) {
+        if (!populating || col == null) {
+            return false;
+        }
+        int[] t = col.skyTops();
+        if (t == null) {
+            return false;
+        }
+        int top = t[(z & 15) << 4 | (x & 15)];
+        return top == CubicLight.NONE || top < 0 || top > 15;
     }
 
     /** Исключение чужого генератора в populate: счётчик, в лог один раз на класс */

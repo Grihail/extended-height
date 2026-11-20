@@ -65,13 +65,13 @@ public abstract class MixinChunkCubic {
         }
     }
 
-    /** Чужой populate окна: высота внутри 0…255, иначе мод строит там, где запись отбрасывается */
+    /** Чужой populate: поверхность вне 0…255 — 0, как пустая колонка (иначе стройка в камне) */
     @Inject(method = "getHeightValue", at = @At("RETURN"), cancellable = true, require = 0, allow = 1)
     private void eh$windowHeight(int x, int z, CallbackInfoReturnable<Integer> cir) {
         Object cubic = ((ICubicChunk) this).eh$cubic();
         if (cubic != null) {
             int v = cir.getReturnValueI();
-            int w = CubicHooks.windowHeight(cubic, v);
+            int w = CubicHooks.windowHeight(cubic, x, z, v);
             if (w != v) {
                 cir.setReturnValue(w);
             }

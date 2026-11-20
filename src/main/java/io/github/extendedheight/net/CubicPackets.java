@@ -16,6 +16,8 @@ public final class CubicPackets {
     public static final int S_CUBE_UNLOAD = 0x6A;
     public static final int S_COLUMN_UNLOAD = 0x6B;
     public static final int S_CUBE_BLOCKS = 0x6D;
+    /** C7: подтверждение пакета кубов (клиент → сервер) */
+    public static final int C_CUBE_ACK = 0x62;
 
     /** Слоты счётчиков: пакетов отправлено и принято */
     public static final int WORLDS = 0, COLUMN = 1, CUBES = 2, CUBE_UNLOAD = 3, COLUMN_UNLOAD = 4, CUBE_BLOCKS = 5,
@@ -28,7 +30,8 @@ public final class CubicPackets {
     private CubicPackets() {}
 
     @SuppressWarnings("rawtypes")
-    static void register(BiMap serverIds, Map<Class<?>, EnumConnectionState> byClass) {
+    static void register(BiMap serverIds, BiMap clientIds, Map<Class<?>, EnumConnectionState> byClass) {
+        ExtPackets.registerOne(clientIds, byClass, C_CUBE_ACK, CPacketCubeAck.class, "CLIENT->SERVER");
         ExtPackets.registerOne(serverIds, byClass, S_WORLDS, SPacketCubicWorlds.class, "SERVER->CLIENT");
         ExtPackets.registerOne(serverIds, byClass, S_COLUMN, SPacketCubicColumn.class, "SERVER->CLIENT");
         ExtPackets.registerOne(serverIds, byClass, S_CUBES, SPacketCubes.class, "SERVER->CLIENT");

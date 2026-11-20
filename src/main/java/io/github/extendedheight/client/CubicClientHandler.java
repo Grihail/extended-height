@@ -35,6 +35,7 @@ import io.github.extendedheight.core.cubic.CubeRenderTracker;
 import io.github.extendedheight.core.cubic.CubicColumn;
 import io.github.extendedheight.core.cubic.CubicHooks;
 import io.github.extendedheight.mixins.early.client.WorldClientAccessor;
+import io.github.extendedheight.net.CPacketCubeAck;
 import io.github.extendedheight.net.CubicPackets;
 import io.github.extendedheight.net.ExtPackets;
 import io.github.extendedheight.net.SPacketColumnUnload;
@@ -53,6 +54,8 @@ public final class CubicClientHandler {
         + "use a tested Angelica version (2.2.44).";
 
     private static volatile boolean refusePending;
+    /** Текст отложенного отказа */
+    private static volatile String refuseText = ANGELICA_REFUSAL;
     private static int warnings;
 
     private CubicClientHandler() {}
@@ -76,10 +79,11 @@ public final class CubicClientHandler {
             refusePending = false;
             NetHandlerPlayClient h = Minecraft.getMinecraft()
                 .getNetHandler();
-            ExtendedHeightMod.LOG.error(ANGELICA_REFUSAL);
+            String text = refuseText;
+            ExtendedHeightMod.LOG.error(text);
             if (h != null && h.getNetworkManager() != null) {
                 h.getNetworkManager()
-                    .closeChannel(new ChatComponentText(ANGELICA_REFUSAL));
+                    .closeChannel(new ChatComponentText(text));
             }
         }
     }
@@ -120,6 +124,13 @@ public final class CubicClientHandler {
             world.provider.dimensionId,
             log2,
             t.eh$getCubicVertical());
+        // C7: несовместимые моды клиента — отключение с текстом на следующем тике
+        String refusal = io.github.extendedheight.core.cubic.CubicCompat.refusal();
+        if (refusal != null) {
+            refuseText = refusal;
+            refusePending = true;
+            return;
+        }
         if (MixinPlugin.angelicaPresent()) {
             attachAngelica((ClientCubicWorld) cw);
         }
@@ -139,6 +150,7 @@ public final class CubicClientHandler {
         List<String> missing = MixinPlugin.angelicaCubicMissing();
         if (!missing.isEmpty()) {
             ExtendedHeightMod.LOG.error("Angelica integration for cubic worlds is not applied: {}", missing);
+            refuseText = ANGELICA_REFUSAL;
             refusePending = true;
             return;
         }
@@ -274,6 +286,15 @@ public final class CubicClientHandler {
                 // C6: первый приход — дальние соседи не пересобираются (на месте куба у них был «воздух»)
                 CubeRebuild.onArrived(world, cw, cx, cy, cz);
             }
+        }
+    }
+
+    /** C7: подтверждение серверу — пакет кубов обработан */
+    public static void ackCubes(int bytes) {
+        NetHandlerPlayClient h = Minecraft.getMinecraft()
+            .getNetHandler();
+        if (h != null) {
+            h.addToSendQueue(new CPacketCubeAck(bytes));
         }
     }
 

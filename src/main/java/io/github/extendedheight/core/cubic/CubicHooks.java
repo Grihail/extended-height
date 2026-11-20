@@ -17,6 +17,8 @@ public final class CubicHooks {
     // ---- мир ----
 
     public static Object createWorld(World world, int yLimitLog2) {
+        // C7: NEID, EndlessIDs, ChunkAPI, Phosphor — отказ до открытия мира
+        CubicCompat.check();
         return new CubicWorld(world, yLimitLog2);
     }
 
@@ -37,6 +39,31 @@ public final class CubicHooks {
     public static double voidY(Object cw) {
         int min = cw instanceof CubicWorld ? ((CubicWorld) cw).minCubeY : ((ClientCubicWorld) cw).minCubeY;
         return min * 16.0D - 64.0D;
+    }
+
+    /** C7: сущность выше предела Y — игрок встаёт на 2 блока ниже границы, прочее удаляется */
+    public static void enforceTopLimit(Object cw, Entity e) {
+        if (!(cw instanceof CubicWorld)) {
+            return;
+        }
+        double top = ((CubicWorld) cw).maxCubeYExcl * 16.0D;
+        if (e.posY < top) {
+            return;
+        }
+        if (e instanceof net.minecraft.entity.player.EntityPlayerMP) {
+            net.minecraft.entity.player.EntityPlayerMP p = (net.minecraft.entity.player.EntityPlayerMP) e;
+            p.motionY = 0;
+            p.fallDistance = 0;
+            if (p.playerNetServerHandler != null) {
+                p.setPositionAndUpdate(p.posX, top - 2.0D, p.posZ);
+            } else {
+                p.setPosition(p.posX, top - 2.0D, p.posZ);
+            }
+            ((CubicWorld) cw).limitClamps++;
+        } else if (!(e instanceof net.minecraft.entity.player.EntityPlayer)) {
+            e.setDead();
+            ((CubicWorld) cw).limitRemovals++;
+        }
     }
 
     public static boolean isCubeLoaded(Object cw, int cx, int cy, int cz) {
@@ -70,14 +97,21 @@ public final class CubicHooks {
             return Integer.MIN_VALUE;
         }
         CubicWorld w = (CubicWorld) cw;
+        if (w.surfaceOutsideWindow(w.peekColumn(x >> 4, z >> 4), x, z)) {
+            // Поверхности в окне нет: как пустая колонка ванили, и без генерации земли под подсказкой
+            return -1;
+        }
         int y = w.spawnTopY(x, z);
-        return y == Integer.MIN_VALUE ? y : w.windowHeight(y);
+        return y == Integer.MIN_VALUE ? y : w.windowHeight(y, -1);
     }
 
-    /** Высота колонки для чужого populate: внутри окна 0…255 (клиент — как есть) */
-    public static int windowHeight(Object col, int y) {
+    /** getHeightValue для чужого populate: поверхность вне окна — 0, как пустая колонка ванили (клиент — как есть) */
+    public static int windowHeight(Object col, int x, int z, int y) {
         CubicColumn c = (CubicColumn) col;
-        return c.client != null ? y : c.world.windowHeight(y);
+        if (c.client != null) {
+            return y;
+        }
+        return c.world.surfaceOutsideWindow(c, x, z) ? 0 : c.world.windowHeight(y, 0);
     }
 
     /** Мир сейчас в чужом populate окна кубического мира */
@@ -205,8 +239,13 @@ public final class CubicHooks {
     /** Высота осадков столбика: клиент — по верху неба (C5), сервер — по индексу и кубам (C6) */
     public static int precipitationHeight(Object col, int x, int z) {
         CubicColumn c = (CubicColumn) col;
-        return c.client == null ? c.world.windowHeight(c.world.updates.precipitationY(c, x & 15, z & 15, false))
-            : c.client.precipitationHeight(c, x & 15, z & 15);
+        if (c.client != null) {
+            return c.client.precipitationHeight(c, x & 15, z & 15);
+        }
+        if (c.world.surfaceOutsideWindow(c, x, z)) {
+            return -1;
+        }
+        return c.world.windowHeight(c.world.updates.precipitationY(c, x & 15, z & 15, false), -1);
     }
 
     /** World.updateLightByType: сервер — проверка клетки по правилу (true); клиент — ванильный путь (false) */
@@ -334,11 +373,33 @@ public final class CubicHooks {
         return new int[] { top, bottom, loCut ? 1 : 0, hiCut ? 1 : 0 };
     }
 
+    /** C7, клиент: нижний пришедший слой кубов в квадрате radius вокруг (MAX_VALUE — ничего) */
+    public static int clientLowestLayer(Object cw, int pcx, int pcz, int radius) {
+        ClientCubicWorld c = (ClientCubicWorld) cw;
+        int lo = Integer.MAX_VALUE;
+        for (int x = pcx - radius; x <= pcx + radius; x++) {
+            for (int z = pcz - radius; z <= pcz + radius; z++) {
+                CubicColumn col = c.peekColumn(x, z);
+                if (col != null && col.cubeCount() > 0) {
+                    lo = Math.min(lo, col.minCy());
+                }
+            }
+        }
+        return lo;
+    }
+
     // ---- C5: сеть сервера ----
 
     /** PlayerManager.markBlockForUpdate кубического мира: изменение уходит только тем, у кого есть куб */
     public static void markBlock(Object cw, int x, int y, int z) {
         ((CubicWorld) cw).players.markBlock(x, y, z);
+    }
+
+    /** C7: клиент подтвердил пакет кубов; мир не кубический — пропуск */
+    public static void ackCubes(Object cw, net.minecraft.entity.player.EntityPlayerMP p, int bytes) {
+        if (cw instanceof CubicWorld) {
+            ((CubicWorld) cw).players.ack(p, bytes);
+        }
     }
 
     /** PlayerManager.updatePlayerInstances: накопленные изменения блоков — игрокам */

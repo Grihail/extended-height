@@ -34,6 +34,7 @@ import io.github.extendedheight.client.CubeRebuild;
 import io.github.extendedheight.client.RenderStats;
 import io.github.extendedheight.client.SkyFog;
 import io.github.extendedheight.core.ICubicWorld;
+import io.github.extendedheight.core.IRendererWait;
 import io.github.extendedheight.core.RenderDistanceLimit;
 import io.github.extendedheight.core.cubic.CubicHooks;
 
@@ -210,9 +211,6 @@ public abstract class MixinRenderGlobal {
         eh$pcy = MathHelper.floor_double(viewer.posY) >> 4;
         eh$frameCubic = eh$cubic();
         eh$frameV = eh$frameCubic == null ? 0 : eh$cubicV();
-        if (eh$cubeSince.size() > 8192) {
-            eh$cubeSince.clear();
-        }
         eh$now = start;
         if (eh$frameCubic != eh$lastCubic) {
             eh$lastCubic = eh$frameCubic;
@@ -310,9 +308,6 @@ public abstract class MixinRenderGlobal {
     private Object eh$frameCubic;
     @Unique
     private int eh$frameV, eh$pcy;
-    /** C5: рендереры, ждущие соседние кубы, и начало ожидания */
-    @Unique
-    private final java.util.IdentityHashMap<WorldRenderer, Long> eh$cubeSince = new java.util.IdentityHashMap<>();
 
     /** C5: соседний по грани куб внутри дальности ещё не пришёл — ждём не дольше секунды (как соседний чанк) */
     @Unique
@@ -326,20 +321,22 @@ public abstract class MixinRenderGlobal {
                 && Math.abs(ny - eh$pcy) <= eh$frameV
                 && CubicHooks.clientCube(eh$frameCubic, nx, ny, nz) == 0;
         }
+        // C7: начало ожидания — поле рендерера (общая карта чистилась при 8192 ждущих и ожидание не кончалось)
+        IRendererWait w = (IRendererWait) r;
         if (!missing) {
-            eh$cubeSince.remove(r);
+            w.eh$setWaitSince(0);
             return false;
         }
-        Long since = eh$cubeSince.get(r);
-        if (since == null) {
-            eh$cubeSince.put(r, eh$now);
+        long since = w.eh$waitSince();
+        if (since == 0) {
+            w.eh$setWaitSince(eh$now);
             since = eh$now;
         }
         boolean wait = eh$now - since < EH_NEIGHBOR_WAIT_NS;
         if (wait) {
             RenderStats.deferred++;
         } else {
-            eh$cubeSince.remove(r);
+            w.eh$setWaitSince(0);
         }
         return wait;
     }
@@ -358,17 +355,28 @@ public abstract class MixinRenderGlobal {
                 continue;
             }
             if (eh$frameCubic != null) {
-                // C5: куб не пришёл — «не загружено», не воздух: не рисуем и не собираем
-                int cx = renderer.posX >> 4, cy = renderer.posY >> 4, cz = renderer.posZ >> 4;
-                if (CubicHooks.clientCube(eh$frameCubic, cx, cy, cz) == 0) {
-                    renderer.setDontDraw();
-                    renderer.needsUpdate = false;
-                    eh$cubeSince.remove(renderer);
-                    continue;
-                }
-                // Ближе 2 кубов соседей не ждём: дыра у камеры хуже лишней сборки
-                if (renderer.distanceToEntitySquared(viewer) > EH_NO_WAIT_SQ && eh$cubeWaits(renderer, cx, cy, cz)) {
-                    continue;
+                // C7: проверка кубов — раз в кадр на рендерер (выбор зовётся много раз за кадр)
+                IRendererWait w = (IRendererWait) renderer;
+                if (w.eh$checkFrame() == eh$frame) {
+                    if (w.eh$checkWait()) {
+                        continue;
+                    }
+                } else {
+                    // C5: куб не пришёл — «не загружено», не воздух: не рисуем и не собираем
+                    int cx = renderer.posX >> 4, cy = renderer.posY >> 4, cz = renderer.posZ >> 4;
+                    if (CubicHooks.clientCube(eh$frameCubic, cx, cy, cz) == 0) {
+                        renderer.setDontDraw();
+                        renderer.needsUpdate = false;
+                        w.eh$setWaitSince(0);
+                        continue;
+                    }
+                    // Ближе 2 кубов соседей не ждём: дыра у камеры хуже лишней сборки
+                    boolean wait = renderer.distanceToEntitySquared(viewer) > EH_NO_WAIT_SQ
+                        && eh$cubeWaits(renderer, cx, cy, cz);
+                    w.eh$setCheck(eh$frame, wait);
+                    if (wait) {
+                        continue;
+                    }
                 }
             }
             float key = renderer.distanceToEntitySquared(viewer);

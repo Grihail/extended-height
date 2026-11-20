@@ -83,8 +83,13 @@ public final class EhConfig {
 
     /** C5: вертикальная дальность сервера при горизонтальной h: ключ конфига или h, не больше 16 */
     public static int cubicVertical(int h) {
-        int v = cubicVerticalViewDistance > 0 ? cubicVerticalViewDistance : h;
+        int v = cubicVerticalViewDistance > 0 ? cubicVerticalViewDistance : defaultVertical(h);
         return Math.max(1, Math.min(RenderDistanceLimit.MAX_EXTENDED, v));
+    }
+
+    /** C7: вертикаль по умолчанию — как горизонталь, но не больше 12 (16 → 12: ¾, начало тумана) */
+    public static int defaultVertical(int h) {
+        return Math.min(h, 12);
     }
 
     public static void load(File file) {
@@ -317,8 +322,9 @@ public final class EhConfig {
             0,
             0,
             RenderDistanceLimit.MAX_EXTENDED,
-            "Server: cubes loaded and sent above and below each player. 0 - the same as the horizontal view distance. "
-                + "Never more than the player's own render distance.");
+            "Server: cubes loaded and sent above and below each player. 0 - automatic: the horizontal view distance, "
+                + "but not more than 12 (at 16 this is where the distance fog starts). Never more than the player's own "
+                + "render distance.");
         cubicSendBudgetKb = c.getInt(
             "sendBudgetKb",
             CATEGORY_CUBIC,
