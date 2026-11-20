@@ -120,7 +120,7 @@ public final class CubeCodec {
         NBTTagCompound tag = new NBTTagCompound();
         tag.setByte("V", (byte) CubeNbt.CUBE_VERSION);
         byte[] blocks = new byte[4096];
-        Arrays.fill(blocks, (byte) (key >> 4));
+        fill(blocks, (byte) (key >> 4));
         tag.setByteArray("Blocks", blocks);
         if (hasAdd) {
             tag.setByteArray("Add", nibbles(key >> 12));
@@ -293,9 +293,9 @@ public final class CubeCodec {
         byte[] add = hasAdd ? new byte[2048] : null;
         if (bits == 0) {
             int key = palette[0];
-            Arrays.fill(lsb, (byte) (key >> 4));
-            Arrays.fill(meta, (byte) ((key & 15) * 0x11));
-            if (add != null) Arrays.fill(add, (byte) ((key >> 12) * 0x11));
+            fill(lsb, (byte) (key >> 4));
+            fill(meta, (byte) ((key & 15) * 0x11));
+            if (add != null) fill(add, (byte) ((key >> 12) * 0x11));
         } else {
             // Три байта запаса: чтение идёт по 24 бита
             byte[] packed = new byte[512 * bits + 3];
@@ -398,8 +398,16 @@ public final class CubeCodec {
 
     private static byte[] nibbles(int v) {
         byte[] b = new byte[2048];
-        if (v != 0) Arrays.fill(b, (byte) (v * 0x11));
+        if (v != 0) fill(b, (byte) (v * 0x11));
         return b;
+    }
+
+    /** Заливка копированием, не циклом: C2 Java 8u51 падает на замене цикла заливки (OptimizeFill) */
+    private static void fill(byte[] a, byte v) {
+        a[0] = v;
+        for (int len = 1; len < a.length; len <<= 1) {
+            System.arraycopy(a, 0, a, len, Math.min(len, a.length - len));
+        }
     }
 
     private static byte[] check(byte[] b, int len) throws IOException {
