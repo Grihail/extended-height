@@ -20,6 +20,7 @@ import net.minecraft.client.audio.SoundCategory;
 import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.gui.GuiMainMenu;
 import net.minecraft.client.renderer.WorldRenderer;
+import net.minecraft.client.renderer.entity.RenderManager;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.init.Blocks;
 import net.minecraft.server.MinecraftServer;
@@ -338,7 +339,11 @@ public final class FlightBench {
             new Segment(21, "walk", 1, 0, 0, 4.3, 250, segTicks, -90, 10),
             new Segment(22, "fly", 1, 0, 0, 10.9, 250, segTicks, -90, 10),
             // Пике на элитрах сквозь окно 0…255: с y 520 до y 100, по 21 б/с вниз и вперёд
-            new Segment(23, "band", d, -d, 0, 30.0, 520, verticalTicks(420, 30.0 * d, 0), -90, 45) };
+            new Segment(23, "band", d, -d, 0, 30.0, 520, verticalTicks(420, 30.0 * d, 0), -90, 45),
+            // Точность float на |y| ~ 10⁶: первая половина по-ванильному, вторая с правкой; вид от 3-го лица с рамкой
+            new Segment(24, "deep", 0, 0, 0, 0.0, flightY, segTicks, -45, 0),
+            new Segment(25, "deepwalk", 1, 0, 0, 4.3, flightY, segTicks, -90, 20),
+            new Segment(26, "high", 0, 0, 0, 0.0, -flightY, segTicks, -45, 0) };
         // C6: physics — проверка движения до отрезков; одна она — без отрезков полёта
         boolean physicsOnly = filter.remove("physics") && filter.isEmpty();
         if (physicsOnly || SelfTest.property("segments", "")
@@ -792,7 +797,39 @@ public final class FlightBench {
 
     /** Стоянка: камера поворачивается на 60° каждые 5 с — снимки разных сторон */
     private static float yawAt(Segment s, int t) {
-        return s.speed == 0 ? s.yaw + 60 * (t / 100) : s.yaw;
+        // Отрезки точности: половины «до» и «после» повторяют одни и те же виды
+        int k = isPrecision(s) ? t % (s.moveTicks / 2) : t;
+        return s.speed == 0 ? s.yaw + 60 * (k / 100) : s.yaw;
+    }
+
+    /** Отрезки проверки точности float на больших |y| */
+    private static boolean isPrecision(Segment s) {
+        return s.index >= 24 && s.index <= 26;
+    }
+
+    /** Ванильная сборка секций вкл/выкл с пересозданием рендереров */
+    private void setVanillaClip(Minecraft mc, boolean on) {
+        if (RenderStats.cubicVanillaClip != on) {
+            RenderStats.cubicVanillaClip = on;
+            mc.renderGlobal.loadRenderers();
+        }
+        report.info("flight precision: vanilla section y " + on);
+    }
+
+    /** Стоянка точности: середина — правка вкл; последние 5 с каждой половины — 3-е лицо и рамка сущностей */
+    private void precisionStep(Minecraft mc, Segment s) {
+        int half = s.moveTicks / 2;
+        // Окно без фокуса открывает меню паузы — снимок закрыт им
+        mc.gameSettings.pauseOnLostFocus = false;
+        if (mc.currentScreen != null) {
+            mc.displayGuiScreen(null);
+        }
+        if (s.speed == 0 && moveTick == half) {
+            setVanillaClip(mc, false);
+        }
+        boolean third = s.speed == 0 && moveTick % half >= half - 100 && moveTick < s.moveTicks;
+        mc.gameSettings.thirdPersonView = third ? 1 : 0;
+        RenderManager.debugBoundingBox = third;
     }
 
     /** Стоянка: после первых 5 с камера смотрит чуть вниз */
@@ -1049,6 +1086,9 @@ public final class FlightBench {
                     });
                     report.info("flight hover: gamemode " + mode);
                 }
+                if (isPrecision(s)) {
+                    precisionStep(mc, s);
+                }
                 if (moveTick % 100 == 0) {
                     diag(mc, s.name + " t=" + moveTick / 20 + "s");
                 }
@@ -1141,6 +1181,10 @@ public final class FlightBench {
         } else {
             // Новая область: телепорт клиентского игрока, сервер следует по пакетам движения
             place(mc.thePlayer, s.startX, s.startY, s.startZ, s.yaw, s.pitch);
+        }
+        if (isPrecision(s) && s.speed == 0) {
+            // Снимок «до»: секции собираются по-ванильному
+            setVanillaClip(mc, true);
         }
         phaseTag = s.index * 2;
         cpuAtWarm = cpuSnapshot();
@@ -1315,6 +1359,11 @@ public final class FlightBench {
 
     /** Итоги отрезка: тики, кадры, чанки, стоимость генерации, куча */
     private void endSegment(Minecraft mc, Segment s) {
+        if (isPrecision(s)) {
+            setVanillaClip(mc, false);
+            mc.gameSettings.thirdPersonView = 0;
+            RenderManager.debugBoundingBox = false;
+        }
         int moveTag = s.index * 2 + 1, warmTag = s.index * 2;
         flushView();
         viewTag = -1;

@@ -31,6 +31,9 @@ public final class RenderStats {
     /** Отложенных сборок (ждут соседний чанк) с запуска */
     public static long deferred;
 
+    /** Стенд: кубический мир рисует секции по-ванильному (абсолютный Y во float) — снимок «до» */
+    public static volatile boolean cubicVanillaClip;
+
     /** Стенд: считать дыры в кадре (видимые непустые рендер-чанки без собранной геометрии) */
     public static boolean trackHoles;
     /** Дыр в прошлой проверке видимости и расстояние до ближайшей, блоков (-1 — нет) */

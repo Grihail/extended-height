@@ -8,6 +8,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.GLAllocation;
 import net.minecraft.client.renderer.RenderGlobal;
+import net.minecraft.client.renderer.RenderList;
 import net.minecraft.client.renderer.WorldRenderer;
 import net.minecraft.client.renderer.culling.ICamera;
 import net.minecraft.client.settings.GameSettings;
@@ -84,6 +85,21 @@ public abstract class MixinRenderGlobal {
     private int maxBlockY;
     @Shadow
     private int maxBlockZ;
+    @Shadow
+    private RenderList[] allRenderLists;
+
+    /** Кубический мир: группы списков по 1024 и по Y — до 2×2×2, ванильных 4 мало */
+    @Inject(method = "renderSortedRenderers", at = @At("HEAD"), require = 0, allow = 1)
+    private void eh$moreRenderLists(int from, int to, int pass, double partialTicks,
+        CallbackInfoReturnable<Integer> cir) {
+        if (allRenderLists.length < 8 && eh$cubic() != null) {
+            RenderList[] lists = Arrays.copyOf(allRenderLists, 8);
+            for (int i = allRenderLists.length; i < lists.length; i++) {
+                lists[i] = new RenderList();
+            }
+            allRenderLists = lists;
+        }
+    }
 
     /** Дальность 16 -> окно 33 ряда */
     @Unique
