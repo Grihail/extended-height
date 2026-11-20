@@ -69,7 +69,25 @@ public final class CubicHooks {
         if (!(cw instanceof CubicWorld)) {
             return Integer.MIN_VALUE;
         }
-        return ((CubicWorld) cw).spawnTopY(x, z);
+        CubicWorld w = (CubicWorld) cw;
+        int y = w.spawnTopY(x, z);
+        return y == Integer.MIN_VALUE ? y : w.windowHeight(y);
+    }
+
+    /** Высота колонки для чужого populate: внутри окна 0…255 (клиент — как есть) */
+    public static int windowHeight(Object col, int y) {
+        CubicColumn c = (CubicColumn) col;
+        return c.client != null ? y : c.world.windowHeight(y);
+    }
+
+    /** Мир сейчас в чужом populate окна кубического мира */
+    public static boolean populatingWindow(Object cw) {
+        return cw instanceof CubicWorld && ((CubicWorld) cw).isPopulating();
+    }
+
+    /** Исключение чужого генератора в populate окна: в лог и счётчик */
+    public static void populateFailed(Object cw, Object gen, Throwable t) {
+        ((CubicWorld) cw).populateFailed(gen, t);
     }
 
     /** Блок для столкновений: сервер — без подгрузки, клиент — как getBlock (у клиента подгрузки нет) */
@@ -187,7 +205,7 @@ public final class CubicHooks {
     /** Высота осадков столбика: клиент — по верху неба (C5), сервер — по индексу и кубам (C6) */
     public static int precipitationHeight(Object col, int x, int z) {
         CubicColumn c = (CubicColumn) col;
-        return c.client == null ? c.world.updates.precipitationY(c, x & 15, z & 15, false)
+        return c.client == null ? c.world.windowHeight(c.world.updates.precipitationY(c, x & 15, z & 15, false))
             : c.client.precipitationHeight(c, x & 15, z & 15);
     }
 

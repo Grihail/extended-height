@@ -16,6 +16,7 @@
     "early.cubic.MixinEntityCubic",
     "early.cubic.MixinEntityLivingCubic",
     "early.cubic.MixinEntityPlayerMPCubic",
+    "early.cubic.MixinGameRegistryCubic",
     "early.cubic.MixinNetHandlerPlayServerCubic",
     "early.cubic.MixinPlayerManagerCubic",
     "early.cubic.MixinWorldCubic",

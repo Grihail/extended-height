@@ -336,7 +336,9 @@ public final class FlightBench {
             new Segment(20, "look3", 0, 0, 0, 0.0, -700, segTicks, 0, 0),
             // Шаг игрока 4,3 б/с и полёт 10,9 б/с днём над ландшафтом: новые чанки впереди
             new Segment(21, "walk", 1, 0, 0, 4.3, 250, segTicks, -90, 10),
-            new Segment(22, "fly", 1, 0, 0, 10.9, 250, segTicks, -90, 10) };
+            new Segment(22, "fly", 1, 0, 0, 10.9, 250, segTicks, -90, 10),
+            // Пике на элитрах сквозь окно 0…255: с y 520 до y 100, по 21 б/с вниз и вперёд
+            new Segment(23, "band", d, -d, 0, 30.0, 520, verticalTicks(420, 30.0 * d, 0), -90, 45) };
         // C6: physics — проверка движения до отрезков; одна она — без отрезков полёта
         boolean physicsOnly = filter.remove("physics") && filter.isEmpty();
         if (physicsOnly || SelfTest.property("segments", "")
@@ -567,6 +569,9 @@ public final class FlightBench {
         double ms = (System.nanoTime() - tickStart) / 1e6;
         int loads = loadsThisTick.get();
         serverTicks.add(new double[] { tag, ms, serverX, serverY, serverZ, loads });
+        if (tag == BAND_TAG) {
+            bandProbe(server);
+        }
         if (ms > 100 && longTickCount.incrementAndGet() <= MAX_LONG_TICKS) {
             // Длинный тик: собственное время этапов профайлера за этот тик
             StringBuilder sb = new StringBuilder(
@@ -601,6 +606,80 @@ public final class FlightBench {
     }
 
     private long spawnNanosAtStart, cubicNanosAtStart;
+
+    /** Метка движения отрезка band */
+    private static final int BAND_TAG = 23 * 2 + 1;
+    /**
+     * Отрезок band по тикам: {y, нет у игрока рядом, нет под игроком, колонок без populate рядом, очередь, мс кубов}
+     */
+    private final ConcurrentLinkedQueue<double[]> bandTicks = new ConcurrentLinkedQueue<>();
+
+    /** Отрезок band: что рядом с игроком ещё не дошло до клиента (поток сервера) */
+    private void bandProbe(MinecraftServer server) {
+        WorldServer sw = server == null ? null : server.worldServerForDimension(0);
+        Object sc = sw == null ? null : ((ICubicWorld) sw).eh$cubic();
+        if (!(sc instanceof CubicWorld) || server.getConfigurationManager().playerEntityList.isEmpty()) {
+            return;
+        }
+        CubicWorld cw = (CubicWorld) sc;
+        EntityPlayerMP p = (EntityPlayerMP) server.getConfigurationManager().playerEntityList.get(0);
+        int pcx = MathHelper.floor_double(p.posX) >> 4, pcz = MathHelper.floor_double(p.posZ) >> 4;
+        int unpop = 0;
+        for (int cx = pcx - 2; cx <= pcx + 2; cx++) {
+            for (int cz = pcz - 2; cz <= pcz + 2; cz++) {
+                CubicColumn col = cw.peekColumn(cx, cz);
+                unpop += col == null || !col.chunk.isTerrainPopulated ? 1 : 0;
+            }
+        }
+        bandTicks.add(
+            new double[] { p.posY, cw.players.unsentNear(p, 2, -2, 2), cw.players.unsentNear(p, 0, -2, -1), unpop,
+                cw.populateQueue(), (cubicTickNanos(server) - cubicNanosAtStart) / 1e6 });
+    }
+
+    /** Отрезок band: пустота около игрока при спуске сквозь y 255 */
+    private void bandReport(String p) {
+        double crossNear = -1, crossUnder = -1, crossUnpop = -1, maxNear = 0, maxQueue = 0, maxCubes = 0;
+        int emptyUnder = 0, nearAfter = 0, nearBefore = 0, fillTick = -1, i = 0, crossTick = -1;
+        for (double[] b : bandTicks) {
+            if (crossTick < 0 && b[0] < 256) {
+                crossTick = i;
+                crossNear = b[1];
+                crossUnder = b[2];
+                crossUnpop = b[3];
+            }
+            if (b[0] < 256) {
+                emptyUnder += b[2] > 0 ? 1 : 0;
+                nearAfter += b[1] > 0 ? 1 : 0;
+                if (fillTick < 0 && b[1] == 0) {
+                    fillTick = i - crossTick;
+                }
+            } else if (b[0] < 320) {
+                nearBefore += b[1] > 0 ? 1 : 0;
+            }
+            maxNear = Math.max(maxNear, b[1]);
+            maxQueue = Math.max(maxQueue, b[4]);
+            maxCubes = Math.max(maxCubes, b[5]);
+            i++;
+        }
+        report.benchLine(
+            String.format(
+                Locale.ROOT,
+                "%swindow cross255_near_unsent=%.0f cross255_under_unsent=%.0f cross255_unpopulated_near=%.0f "
+                    + "near_full_after_cross_s=%.2f empty_under_s=%.2f near_unsent_below255_s=%.2f near_unsent_256_320_s=%.2f "
+                    + "max_near_unsent=%.0f max_populate_queue=%.0f max_cubes_tick_ms=%.1f ticks=%d",
+                p,
+                crossNear,
+                crossUnder,
+                crossUnpop,
+                fillTick < 0 ? -1 : fillTick / 20.0,
+                emptyUnder / 20.0,
+                nearAfter / 20.0,
+                nearBefore / 20.0,
+                maxNear,
+                maxQueue,
+                maxCubes,
+                i));
+    }
 
     /** Время тика кубов и тиков блоков кубического мира (0 — мир не кубический) */
     private static long cubicTickNanos(MinecraftServer server) {
@@ -1254,6 +1333,9 @@ public final class FlightBench {
         overs(p + "client_frames_over", framesOf(moveTag));
         rebuilds(p, moveTag, s.moveTicks / 20.0);
         holes(p, moveTag);
+        if (moveTag == BAND_TAG) {
+            bandReport(p);
+        }
         report.benchLine(
             String.format(
                 Locale.ROOT,

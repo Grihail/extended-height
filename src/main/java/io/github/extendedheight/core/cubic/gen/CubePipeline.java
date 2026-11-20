@@ -479,11 +479,23 @@ public final class CubePipeline {
             return 1000;
         }
         double best = Double.MAX_VALUE;
+        boolean window = inWindow(cy);
         for (int i = 0; i + 5 < f.length; i += 6) {
-            best = Math
-                .min(best, ViewOrder.score3d(f[i], f[i + 1], f[i + 2], f[i + 3], f[i + 4], f[i + 5], cx, cy, cz));
+            // Окно 0…15 с опорой рельефа: приоритет его ближайшего к точке куба (populate ждёт всё окно)
+            int y = window ? windowY(f[i + 1]) : cy;
+            best = Math.min(best, ViewOrder.score3d(f[i], f[i + 1], f[i + 2], f[i + 3], f[i + 4], f[i + 5], cx, y, cz));
         }
         return (int) Math.min(best * 4, 1 << 22) + 1;
+    }
+
+    /** Куб окна 0…15 или его опоры рельефа снизу и сверху */
+    private static boolean inWindow(int cy) {
+        return cy >= -REACH_V - 1 && cy <= 15 + REACH_V + 1;
+    }
+
+    /** Ближайший к высоте (блоки) куб окна 0…15 */
+    private static int windowY(double y) {
+        return Math.max(0, Math.min(15, (int) Math.floor(y) >> 4));
     }
 
     /** Исполнитель задачи у куба: пул с приоритетом или здесь же (пул выключен) */
@@ -900,6 +912,11 @@ public final class CubePipeline {
         }
 
         private boolean far(double[] f, int cx, int cy0, int cy1, int cz, int keepH, int keepV) {
+            if (cy1 >= -REACH_V - 1 && cy0 <= 15 + REACH_V + 1) {
+                // Окно 0…15 держится целиком, пока точка рядом с любым его кубом
+                cy0 = Math.min(cy0, 0);
+                cy1 = Math.max(cy1, 15);
+            }
             for (int i = 0; i + 5 < f.length; i += 6) {
                 int fx = (int) Math.floor(f[i]) >> 4, fy = (int) Math.floor(f[i + 1]) >> 4,
                     fz = (int) Math.floor(f[i + 2]) >> 4;

@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -104,6 +105,8 @@ public final class CubicWorld {
     private final Map<Integer, double[]> motion = new HashMap<>();
     /** Колонки, которые могли стать готовыми к чужому populate */
     private final Set<Long> populateCandidates = new LinkedHashSet<>();
+    /** Колонки, готовые к чужому populate: по оценке расстояния и взгляда */
+    private final List<CubicColumn> populateReady = new ArrayList<>();
     /** Идёт чужой populate окна: ограда 0…255 */
     private boolean populating;
     /** Стенд: точки вместо игроков (x, y, z, vx, vy, vz в блоках за тик) и дальности; null / 0 — игроки и конфиг */
@@ -139,6 +142,10 @@ public final class CubicWorld {
     public long pregenRequests;
     public long windowPopulates;
     public long windowDrops;
+    /** Пойманные исключения чужих генераторов в populate окна */
+    public long populateErrors;
+    /** Генераторы, чья ошибка populate уже записана в лог */
+    private final Set<String> populateErrorsLogged = new HashSet<>();
     /** Время своего тика кубов: сумма и самый долгий */
     public long tickNanos, maxTickNanos;
     public long genNanos;
@@ -1109,7 +1116,7 @@ public final class CubicWorld {
         if (p != null && !focus.isEmpty() && ticks % PREGEN_EVERY == 0) {
             pregen(focus, h);
         }
-        populateWindows();
+        populateWindows(focus);
         tickets.tick(System.nanoTime() + LOAD_BUDGET_NANOS / 2);
         light.tick();
         if (p != null) {
@@ -1247,28 +1254,37 @@ public final class CubicWorld {
             int pcx = MathHelper.floor_double(f[0]) >> 4;
             int pcy = MathHelper.floor_double(f[1]) >> 4;
             int pcz = MathHelper.floor_double(f[2]) >> 4;
+            boolean window = f[10] != 0 && holdsWindow(f, pcy, v);
             for (int i = 0; i < offs.length; i += 3) {
                 if (!ensureCube(pcx + offs[i], pcy + offs[i + 1], pcz + offs[i + 2], deadline)) {
+                    return;
+                }
+                // C5: окно 0…15 колонки целиком — вместе с её кубом на высоте игрока (иначе нет populate)
+                if (window && offs[i + 1] == 0 && !ensureWindow(pcx + offs[i], pcy, pcz + offs[i + 2], v, deadline)) {
                     return;
                 }
             }
             if (f[10] != 0 && !loadLead(f, h, v, pcx, pcy, pcz, deadline)) {
                 return;
             }
-            if (f[10] != 0 && PlayerCubeMap.touchesWindow(pcy, v)) {
-                // C5: коробка игрока задевает окно 0…15 — колонки квадрата грузят его целиком (иначе нет populate)
-                for (int i = 0; i < offs.length; i += 3) {
-                    if (offs[i + 1] != 0) {
-                        continue;
-                    }
-                    for (int cy = 0; cy < 16; cy++) {
-                        if (Math.abs(cy - pcy) > v && !ensureCube(pcx + offs[i], cy, pcz + offs[i + 2], deadline)) {
-                            return;
-                        }
-                    }
-                }
+        }
+    }
+
+    /** Игрок держит окно 0…15: коробка с запасом и упреждением по вертикальной скорости задевает его */
+    private static boolean holdsWindow(double[] f, int pcy, int v) {
+        int ahead = (int) Math.ceil(Math.abs(f[4]) * PREDICT_TICKS / 16);
+        return PlayerCubeMap.touchesWindow(pcy, v + 2 * PlayerCubeMap.LEAD + ahead);
+    }
+
+    /** Кубы окна колонки вне коробки, от ближнего к игроку; false — бюджет кончился */
+    private boolean ensureWindow(int cx, int pcy, int cz, int v, long deadline) {
+        for (int k = 0; k < 16; k++) {
+            int cy = pcy > 7 ? 15 - k : k;
+            if (Math.abs(cy - pcy) > v && !ensureCube(cx, cy, cz, deadline)) {
+                return false;
             }
         }
+        return true;
     }
 
     /** C6: куб для тикета — тот же путь, что у коробки игроков */
@@ -1284,7 +1300,7 @@ public final class CubicWorld {
         if (x1 - x0 == 2 * h && y1 - y0 == 2 * v && z1 - z0 == 2 * h) {
             return true;
         }
-        if (PlayerCubeMap.touchesWindow(pcy, v) && (x1 - x0 > 2 * h || z1 - z0 > 2 * h)) {
+        if (holdsWindow(f, pcy, v) && (x1 - x0 > 2 * h || z1 - z0 > 2 * h)) {
             // Колонки впереди грузят и окно 0…15: иначе populate края и отправка окна ждут шага
             for (int x = x0; x <= x1; x++) {
                 for (int z = z0; z <= z1; z++) {
@@ -1403,26 +1419,63 @@ public final class CubicWorld {
     }
 
     /** Чужой populate окна 0…255: колонка готова, когда кубы 0…15 её и соседей +x, +z, +xz загружены */
-    private void populateWindows() {
-        if (populateCandidates.isEmpty() || populating) {
+    private void populateWindows(List<double[]> focus) {
+        if (populating) {
             return;
         }
-        long deadline = System.nanoTime() + POPULATE_BUDGET_NANOS;
-        Iterator<Long> it = populateCandidates.iterator();
-        while (it.hasNext() && System.nanoTime() < deadline) {
-            long key = it.next();
-            it.remove();
+        // Кандидаты проверяются один раз: готовые уходят в очередь
+        for (long key : populateCandidates) {
             int cx = (int) (key & 0xFFFFFFFFL), cz = (int) (key >>> 32);
             CubicColumn col = peekColumn(cx, cz);
-            if (col == null || col.chunk.isTerrainPopulated
-                || !windowLoaded(col)
-                || !windowLoaded(peekColumn(cx + 1, cz))
-                || !windowLoaded(peekColumn(cx, cz + 1))
-                || !windowLoaded(peekColumn(cx + 1, cz + 1))) {
-                continue;
+            if (col != null && !col.populateQueued && !col.chunk.isTerrainPopulated && windowReady(col)) {
+                col.populateQueued = true;
+                populateReady.add(col);
             }
-            populateWindow(col);
         }
+        populateCandidates.clear();
+        if (populateReady.isEmpty()) {
+            return;
+        }
+        // Выгруженные и заселённые — из очереди
+        populateReady.removeIf(c -> {
+            boolean gone = peekColumn(c.cx, c.cz) != c || c.chunk.isTerrainPopulated;
+            c.populateQueued &= !gone;
+            return gone;
+        });
+        // Ближние к игрокам и по взгляду — первыми
+        for (CubicColumn col : populateReady) {
+            col.populateScore = windowScore(focus, col.cx, col.cz);
+        }
+        populateReady.sort((a, b) -> Double.compare(a.populateScore, b.populateScore));
+        long deadline = System.nanoTime() + POPULATE_BUDGET_NANOS;
+        int n = 0;
+        while (n < populateReady.size() && System.nanoTime() < deadline) {
+            CubicColumn col = populateReady.get(n++);
+            col.populateQueued = false;
+            // Выгружена или уже заселена — мимо; соседи могли уйти — проверка ещё раз
+            if (peekColumn(col.cx, col.cz) == col && !col.chunk.isTerrainPopulated && windowReady(col)) {
+                populateWindow(col);
+            }
+        }
+        populateReady.subList(0, n)
+            .clear();
+    }
+
+    /** Окно колонки и соседей +x, +z, +xz загружено целиком */
+    private boolean windowReady(CubicColumn col) {
+        return windowLoaded(col) && windowLoaded(peekColumn(col.cx + 1, col.cz))
+            && windowLoaded(peekColumn(col.cx, col.cz + 1))
+            && windowLoaded(peekColumn(col.cx + 1, col.cz + 1));
+    }
+
+    /** Оценка колонки для populate: ближайший к точке куб окна, с учётом взгляда; без точек — 0 */
+    private static double windowScore(List<double[]> focus, int cx, int cz) {
+        double best = focus.isEmpty() ? 0 : Double.MAX_VALUE;
+        for (double[] f : focus) {
+            int cy = Math.max(0, Math.min(15, MathHelper.floor_double(f[1]) >> 4));
+            best = Math.min(best, ViewOrder.score3d(f[0], f[1], f[2], f[6], f[7], f[8], cx, cy, cz));
+        }
+        return best;
     }
 
     private static boolean windowLoaded(CubicColumn col) {
@@ -1451,6 +1504,37 @@ public final class CubicWorld {
         col.chunk.isTerrainPopulated = true;
         col.chunk.isModified = true;
         windowPopulates++;
+    }
+
+    /** Стенд: колонок в очереди чужого populate */
+    public int populateQueue() {
+        return populateCandidates.size() + populateReady.size();
+    }
+
+    /** Идёт чужой populate окна */
+    public boolean isPopulating() {
+        return populating;
+    }
+
+    /** Высота для чужого populate — внутри окна 0…255, чтобы запись по ней не отбрасывалась */
+    public int windowHeight(int y) {
+        return populating ? Math.max(0, Math.min(255, y)) : y;
+    }
+
+    /** Исключение чужого генератора в populate: счётчик, в лог один раз на класс */
+    public void populateFailed(Object gen, Throwable t) {
+        populateErrors++;
+        String name = gen == null ? "null"
+            : gen.getClass()
+                .getName();
+        if (populateErrorsLogged.add(name)) {
+            StackTraceElement[] st = t.getStackTrace();
+            ExtendedHeightMod.LOG.error(
+                "Cubic populate: generator {} failed ({}) at {}; skipped, further failures only counted",
+                name,
+                t,
+                st.length > 0 ? st[0] : "?");
+        }
     }
 
     /** Ограда чужого populate: запись вне 0…255 — отброс и счётчик */
@@ -1527,7 +1611,7 @@ public final class CubicWorld {
                 && dy <= pv + (player ? PlayerCubeMap.leadHi(p[4]) : 0)) {
                 return true;
             }
-            if (p.length > 10 && p[10] != 0 && cube.cy >= 0 && cube.cy < 16 && PlayerCubeMap.touchesWindow(pcy, pv)) {
+            if (p.length > 10 && p[10] != 0 && cube.cy >= 0 && cube.cy < 16 && holdsWindow(p, pcy, pv)) {
                 return true;
             }
         }
@@ -1588,6 +1672,8 @@ public final class CubicWorld {
             + windowPopulates
             + ", windowDrops "
             + windowDrops
+            + ", populateErrors "
+            + populateErrors
             + "; light: "
             + light.stats()
             + "; ticks: "

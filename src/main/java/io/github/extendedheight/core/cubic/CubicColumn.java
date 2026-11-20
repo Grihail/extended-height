@@ -46,6 +46,9 @@ public final class CubicColumn {
     private int minCy = Integer.MAX_VALUE, maxCy = Integer.MIN_VALUE;
     /** C6: метка тика погоды */
     int tickStamp;
+    /** Очередь чужого populate: колонка в ней и её оценка */
+    boolean populateQueued;
+    double populateScore;
     /** Последний найденный куб: соседние вызовы getBlock обычно в нём */
     private Cube last;
     /** C5: клиентский мир колонки; null — колонка сервера (тогда world не null) */

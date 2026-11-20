@@ -162,6 +162,26 @@ public final class PlayerCubeMap {
         return pcy - v <= 15 && pcy + v >= 0;
     }
 
+    /** Стенд: кубы около игрока (по осям до r, по высоте dy0…dy1), которых у него нет */
+    public int unsentNear(EntityPlayerMP p, int r, int dy0, int dy1) {
+        Viewer vw = viewers.get(p);
+        int pcx = MathHelper.floor_double(p.posX) >> 4;
+        int pcy = MathHelper.floor_double(p.posY) >> 4;
+        int pcz = MathHelper.floor_double(p.posZ) >> 4;
+        int n = 0;
+        for (int cx = pcx - r; cx <= pcx + r; cx++) {
+            for (int cz = pcz - r; cz <= pcz + r; cz++) {
+                Sent s = vw == null ? null : vw.columns.get(ChunkCoordIntPair.chunkXZ2Int(cx, cz));
+                for (int cy = pcy + dy0; cy <= pcy + dy1; cy++) {
+                    if (w.isValidCubeY(cy) && (s == null || s.indexOf(cy) < 0)) {
+                        n++;
+                    }
+                }
+            }
+        }
+        return n;
+    }
+
     // ---- тик ----
 
     /** Конец тика кубов: выгрузка дальнего, колонки, затем кубы по взгляду в пределах бюджета */

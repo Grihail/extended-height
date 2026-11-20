@@ -6,6 +6,7 @@ import net.minecraft.world.MinecraftException;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
 import net.minecraft.world.chunk.Chunk;
+import net.minecraft.world.chunk.IChunkProvider;
 import net.minecraft.world.chunk.storage.AnvilChunkLoader;
 import net.minecraft.world.chunk.storage.IChunkLoader;
 import net.minecraft.world.gen.ChunkProviderServer;
@@ -16,6 +17,9 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 
 import io.github.extendedheight.core.ICubicWorld;
 import io.github.extendedheight.core.cubic.CubicHooks;
@@ -83,6 +87,27 @@ public abstract class MixinChunkProviderServerCubic {
         allow = 1)
     private boolean eh$noAnvilCheck(AnvilChunkLoader loader, World world, int x, int z) {
         return ((ICubicWorld) worldObj).eh$cubic() == null && loader.chunkExists(world, x, z);
+    }
+
+    /** Populate окна кубического мира: исключение генератора мира — в лог и счётчик, а не краш */
+    @WrapOperation(
+        method = "populate",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/world/chunk/IChunkProvider;populate(Lnet/minecraft/world/chunk/IChunkProvider;II)V"),
+        require = 0,
+        allow = 1)
+    private void eh$safeGenPopulate(IChunkProvider gen, IChunkProvider provider, int x, int z, Operation<Void> op) {
+        Object cubic = ((ICubicWorld) worldObj).eh$cubic();
+        if (cubic == null || !CubicHooks.populatingWindow(cubic)) {
+            op.call(gen, provider, x, z);
+            return;
+        }
+        try {
+            op.call(gen, provider, x, z);
+        } catch (RuntimeException | LinkageError e) {
+            CubicHooks.populateFailed(cubic, gen, e);
+        }
     }
 
     /** Каждый тик: коробка вокруг игроков и выгрузка дальних кубов, затем ванильная выгрузка колонок */

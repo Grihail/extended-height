@@ -65,6 +65,19 @@ public abstract class MixinChunkCubic {
         }
     }
 
+    /** Чужой populate окна: высота внутри 0…255, иначе мод строит там, где запись отбрасывается */
+    @Inject(method = "getHeightValue", at = @At("RETURN"), cancellable = true, require = 0, allow = 1)
+    private void eh$windowHeight(int x, int z, CallbackInfoReturnable<Integer> cir) {
+        Object cubic = ((ICubicChunk) this).eh$cubic();
+        if (cubic != null) {
+            int v = cir.getReturnValueI();
+            int w = CubicHooks.windowHeight(cubic, v);
+            if (w != v) {
+                cir.setReturnValue(w);
+            }
+        }
+    }
+
     /** Перед ванильной выгрузкой колонки: кубы записываются, их сущности и тайлы снимаются с мира */
     @Inject(method = "onChunkUnload", at = @At("HEAD"), require = 0, allow = 1)
     private void eh$unloadCubes(CallbackInfo ci) {
