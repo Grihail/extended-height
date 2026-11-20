@@ -6,7 +6,6 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.Constant;
 import org.spongepowered.asm.mixin.injection.ModifyConstant;
 
-import io.github.extendedheight.api.ExtendedHeight;
 
 /** Выход из лужи ниже 0: в расширенных мирах лишний блок вниз при minY < 0 не берётся */
 @Mixin(World.class)
@@ -18,6 +17,7 @@ public abstract class MixinWorldLiquidY {
         require = 2,
         allow = 2)
     private double eh$noExtraBlockBelow(double zero) {
-        return ExtendedHeight.isExtended((World) (Object) this) ? Double.NEGATIVE_INFINITY : zero;
+        // C7: и в кубическом мире (у него ванильный диапазон, isExtended ложь)
+        return io.github.extendedheight.core.YBounds.isTall((World) (Object) this) ? Double.NEGATIVE_INFINITY : zero;
     }
 }
