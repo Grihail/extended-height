@@ -33,7 +33,35 @@ public abstract class MixinRenderGlobalSkyCubic {
     @Unique
     private float eh$cubicSkyFogEnd = Float.NaN;
 
-    /** Перед плоскостью неба: доли тумана и конец тумана сверху */
+    /** Доля темноты пещеры, выше которой чужое небо не рисуется */
+    @Unique
+    private static final float EH_FOREIGN_SKY_OFF = 0.5F;
+
+    /** Правка неба идёт в этом кадре */
+    @Unique
+    private boolean eh$cubicSkyOn;
+
+    /** Начало неба: доли тумана кадра; глубоко без небесного света чужое небо (HBM) не рисуется */
+    @Inject(method = "renderSky", at = @At("HEAD"), cancellable = true, require = 0)
+    private void eh$cubicSkyHead(float partialTicks, CallbackInfo ci) {
+        eh$cubicSkyOn = false;
+        EntityLivingBase view = mc.renderViewEntity;
+        if (theWorld == null || view == null
+            || RenderStats.VANILLA_SKY
+            || !YBounds.isCubic(theWorld)
+            || IrisShaderProviderHolder.isActive()) {
+            return;
+        }
+        // Чужой IRenderHandler обходит вставки ниже, поэтому доли считаются здесь
+        SkyFog.update(theWorld, view.posX, view.posY, view.posZ, mc.gameSettings.renderDistanceChunks);
+        eh$cubicSkyOn = true;
+        if (theWorld.provider.getSkyRenderer() != null
+            && SkyFog.up() * (1.0F - SkyFog.skyLight()) > EH_FOREIGN_SKY_OFF) {
+            ci.cancel();
+        }
+    }
+
+    /** Перед плоскостью неба: конец тумана сверху */
     @Inject(
         method = "renderSky",
         at = @At(
@@ -42,14 +70,9 @@ public abstract class MixinRenderGlobalSkyCubic {
         require = 0)
     private void eh$cubicSkyUp(float partialTicks, CallbackInfo ci) {
         eh$cubicSkyFogEnd = Float.NaN;
-        EntityLivingBase view = mc.renderViewEntity;
-        if (theWorld == null || view == null
-            || RenderStats.VANILLA_SKY
-            || !YBounds.isCubic(theWorld)
-            || IrisShaderProviderHolder.isActive()) {
+        if (!eh$cubicSkyOn) {
             return;
         }
-        SkyFog.update(theWorld, view.posX, view.posY, view.posZ, mc.gameSettings.renderDistanceChunks);
         eh$cubicSkyFogEnd = GL11.glGetFloat(GL11.GL_FOG_END);
         if (SkyFog.up() > 0) {
             GL11.glFogf(GL11.GL_FOG_END, SkyFog.fogEnd(eh$cubicSkyFogEnd, SkyFog.up()));
