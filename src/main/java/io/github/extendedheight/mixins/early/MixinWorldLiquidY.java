@@ -6,7 +6,6 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.Constant;
 import org.spongepowered.asm.mixin.injection.ModifyConstant;
 
-
 /** Выход из лужи ниже 0: в расширенных мирах лишний блок вниз при minY < 0 не берётся */
 @Mixin(World.class)
 public abstract class MixinWorldLiquidY {

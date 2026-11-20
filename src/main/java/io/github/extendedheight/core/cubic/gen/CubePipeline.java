@@ -101,10 +101,12 @@ public final class CubePipeline {
     /** Область света потока */
     private static final ThreadLocal<CubeLight.Region> REGION = ThreadLocal.withInitial(CubeLight.Region::new);
     private Graph graph;
-    /** Общий отдельный граф для кубов у отпущенного рельефа */
-    private Graph rebuild;
-    /** Вес отдельного графа, после которого начинается новый */
-    private static final int REBUILD_WEIGHT = 4096;
+    /** Запрос упёрся в отпущенный рельеф или выданный куб: нужен новый граф */
+    private boolean needsReset;
+    /** Вызовов maintain после прошлого сброса по запросу */
+    private int sinceReset = Integer.MAX_VALUE;
+    /** Сброс по отказанным запросам не чаще раза в столько вызовов maintain */
+    private static final int RESET_EVERY = 20;
     /** Подсказки и биомы колонок: чистая функция генератора */
     private final ConcurrentHashMap<Long, ColumnInfo> columns = new ConcurrentHashMap<>();
     /** Точки интереса: шестёрки (x, y, z в блоках, направление x, y, z); пишет главный поток */
@@ -118,8 +120,9 @@ public final class CubePipeline {
     public final AtomicLong windowJobs = new AtomicLong(), windowSkipped = new AtomicLong(),
         windowNanos = new AtomicLong();
     public final AtomicLong delivered = new AtomicLong(), trivial = new AtomicLong(), isolated = new AtomicLong(),
-        resets = new AtomicLong(), trims = new AtomicLong(), failed = new AtomicLong(), waits = new AtomicLong(),
-        waitNanos = new AtomicLong(), verified = new AtomicLong(), verifyMismatches = new AtomicLong();
+        resets = new AtomicLong(), refused = new AtomicLong(), trims = new AtomicLong(), failed = new AtomicLong(),
+        waits = new AtomicLong(), waitNanos = new AtomicLong(), verified = new AtomicLong(),
+        verifyMismatches = new AtomicLong();
     /** C4: задачи света и снимки блоков для света */
     public final AtomicLong lightJobs = new AtomicLong(), lightNanos = new AtomicLong(), snapNanos = new AtomicLong();
 
@@ -238,19 +241,10 @@ public final class CubePipeline {
         try {
             graph.l(cx, cy, cz);
         } catch (NeedsIsolated e) {
-            // Рельеф отпущен или куб уже выдан: куб считает общий отдельный граф, результат ждёт в carried
-            isolated.incrementAndGet();
-            graph.carried.put(new CubePos(cx, cy, cz), rebuild().l(cx, cy, cz));
+            // Рельеф отпущен или куб выдан: куб ждёт новый граф (сброс в maintain), его закажут снова
+            refused.incrementAndGet();
+            needsReset = true;
         }
-    }
-
-    /** Один отдельный граф на все такие кубы: соседние делят рельеф и окна */
-    private Graph rebuild() {
-        if (rebuild == null || rebuild.weight() > REBUILD_WEIGHT) {
-            // Переполнен: новый; задачи старого держат свои кубы сами
-            rebuild = new Graph();
-        }
-        return rebuild;
     }
 
     /** Готовый куб или null (не готов или неизвестен); забранный куб из графа уходит */
@@ -391,7 +385,17 @@ public final class CubePipeline {
             graph.trim(keepH, keepV);
             w = graph.weight();
         }
-        if (w > 2 * budget || pressure && w > budget || graph.consumed.size() + graph.released.size() > maxMarkers) {
+        if (sinceReset < Integer.MAX_VALUE) {
+            sinceReset++;
+        }
+        boolean refusedReset = needsReset && sinceReset >= RESET_EVERY;
+        if (w > 2 * budget || pressure && w > budget
+            || graph.consumed.size() + graph.released.size() > maxMarkers
+            || refusedReset) {
+            if (refusedReset) {
+                sinceReset = 0;
+            }
+            needsReset = false;
             resets.incrementAndGet();
             Graph next = new Graph();
             next.inherit(graph);
@@ -402,16 +406,13 @@ public final class CubePipeline {
     /** Остановка: задачи графов отменяются */
     public synchronized void cancel() {
         graph.cancel();
-        if (rebuild != null) {
-            rebuild.cancel();
-        }
     }
 
     /** Граф сначала (стенд): прежний отменяется */
     public synchronized void resetForBench() {
         cancel();
         graph = new Graph();
-        rebuild = null;
+        needsReset = false;
         columns.clear();
     }
 
@@ -429,7 +430,7 @@ public final class CubePipeline {
             Locale.ROOT,
             "terrain_jobs=%d terrain_cubes=%d air=%d (%.4f ms/cube) windows=%d skipped=%d (%.4f ms/window) "
                 + "light=%d (%.4f ms/cube, snapshots %.4f ms/cube) "
-                + "delivered=%d trivial=%d isolated=%d waits=%d wait_ms=%.1f resets=%d trims=%d failed=%d "
+                + "delivered=%d trivial=%d isolated=%d refused=%d waits=%d wait_ms=%.1f resets=%d trims=%d failed=%d "
                 + "verified=%d verify_mismatches=%d held: segs=%d windows=%d cubes=%d consumed=%d released=%d "
                 + "decorated=%d inputs=%d",
             terrainJobs.get(),
@@ -445,6 +446,7 @@ public final class CubePipeline {
             delivered.get(),
             trivial.get(),
             isolated.get(),
+            refused.get(),
             waits.get(),
             waitNanos.get() / 1e6,
             resets.get(),
