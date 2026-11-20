@@ -193,6 +193,12 @@ public final class PlayerCubeMap {
         return n;
     }
 
+    /** Стенд: байт кубов в пути к игроку */
+    public long inFlight(EntityPlayerMP p) {
+        Viewer vw = viewers.get(p);
+        return vw == null ? 0 : vw.inFlight;
+    }
+
     // ---- тик ----
 
     /** Конец тика кубов: выгрузка дальнего, колонки, затем кубы по взгляду в пределах бюджета */

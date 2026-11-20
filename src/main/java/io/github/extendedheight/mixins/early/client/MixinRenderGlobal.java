@@ -228,6 +228,7 @@ public abstract class MixinRenderGlobal {
         eh$frameCubic = eh$cubic();
         eh$frameV = eh$frameCubic == null ? 0 : eh$cubicV();
         eh$now = start;
+        eh$emptyChecks = 0;
         if (eh$frameCubic != eh$lastCubic) {
             eh$lastCubic = eh$frameCubic;
             CubeRebuild.reset();
@@ -240,7 +241,10 @@ public abstract class MixinRenderGlobal {
         boolean timeLeft = true;
         boolean first = true;
         while (timeLeft) {
+            long scan0 = System.nanoTime();
             int picked = eh$pickNearest(queue, viewer);
+            CubeRebuild.scanNanos += System.nanoTime() - scan0;
+            CubeRebuild.queueSum += queue.size();
             if (picked == 0) {
                 if (eh$frameCubic != null) {
                     // C5: рендереры незагруженных кубов сняты с очереди
@@ -255,7 +259,10 @@ public abstract class MixinRenderGlobal {
                 }
                 WorldRenderer renderer = eh$pick[i];
                 first = false;
+                long b0 = System.nanoTime();
                 renderer.updateRenderer(viewer);
+                CubeRebuild.buildNanos += System.nanoTime() - b0;
+                CubeRebuild.builds++;
                 renderer.needsUpdate = false;
                 if (eh$frameCubic != null) {
                     CubeRebuild.onBuilt(eh$frameCubic, renderer.posX >> 4, renderer.posY >> 4, renderer.posZ >> 4);
@@ -357,6 +364,41 @@ public abstract class MixinRenderGlobal {
         return wait;
     }
 
+    /** Через столько кадров проверка кубов рендерера повторяется (сдвиг рендерера сбрасывает её сразу) */
+    @Unique
+    private static final int EH_RECHECK_FRAMES = 8;
+
+    /** Проверок «геометрии нет» за кадр не больше: первый кадр после входа не застывает */
+    @Unique
+    private static final int EH_EMPTY_CHECKS = 1000;
+    @Unique
+    private int eh$emptyChecks;
+
+    /** Рендерер куба без геометрии помечается собранным пустым (как после ванильной сборки) */
+    @Unique
+    private boolean eh$emptyNow(WorldRenderer r, IRendererWait w, int cx, int cy, int cz) {
+        if (RenderStats.OLD_REBUILD || w.eh$emptyCheck() != 0
+            || !r.tileEntityRenderers.isEmpty()
+            || eh$emptyChecks >= EH_EMPTY_CHECKS
+            || cx == eh$pcx && cy == eh$pcy && cz == eh$pcz) {
+            return false;
+        }
+        eh$emptyChecks++;
+        int result = CubeRebuild.noGeometry(eh$frameCubic, cx, cy, cz);
+        if (result == 0) {
+            // Не все соседи пришли: проверка позже
+            return false;
+        }
+        w.eh$setEmptyCheck(result);
+        if (result != 1) {
+            return false;
+        }
+        w.eh$builtEmpty();
+        w.eh$setWaitSince(0);
+        CubeRebuild.onBuilt(eh$frameCubic, cx, cy, cz);
+        return true;
+    }
+
     /** Ближайшие по ключу рендереры очереди в eh$pick: сначала видимые по расстоянию, потом остальные */
     @Unique
     private int eh$pickNearest(List<WorldRenderer> queue, EntityLivingBase viewer) {
@@ -371,9 +413,11 @@ public abstract class MixinRenderGlobal {
                 continue;
             }
             if (eh$frameCubic != null) {
-                // C7: проверка кубов — раз в кадр на рендерер (выбор зовётся много раз за кадр)
+                // Проверка кубов — раз в несколько кадров на рендерер: обход очереди в тысячи рендереров был дороже
+                // сборки
                 IRendererWait w = (IRendererWait) renderer;
-                if (w.eh$checkFrame() == eh$frame) {
+                int checked = w.eh$checkFrame();
+                if (checked >= 0 && eh$frame - checked < EH_RECHECK_FRAMES) {
                     if (w.eh$checkWait()) {
                         continue;
                     }
@@ -384,6 +428,10 @@ public abstract class MixinRenderGlobal {
                         renderer.setDontDraw();
                         renderer.needsUpdate = false;
                         w.eh$setWaitSince(0);
+                        continue;
+                    }
+                    // Куб без геометрии (воздух, камень под камнем) — собран сразу, без ванильного прохода по блокам
+                    if (eh$emptyNow(renderer, w, cx, cy, cz)) {
                         continue;
                     }
                     // Ближе 2 кубов соседей не ждём: дыра у камеры хуже лишней сборки

@@ -57,6 +57,7 @@ import io.github.extendedheight.core.YBounds;
 import io.github.extendedheight.core.cubic.ClientCubicWorld;
 import io.github.extendedheight.core.cubic.Cube;
 import io.github.extendedheight.core.cubic.CubicColumn;
+import io.github.extendedheight.core.cubic.CubicHooks;
 import io.github.extendedheight.core.cubic.CubicWorld;
 import io.github.extendedheight.core.gen.DecoratePipeline;
 import io.github.extendedheight.core.gen.PregenScheduler;
@@ -343,7 +344,20 @@ public final class FlightBench {
             // Точность float на |y| ~ 10⁶: первая половина по-ванильному, вторая с правкой; вид от 3-го лица с рамкой
             new Segment(24, "deep", 0, 0, 0, 0.0, flightY, segTicks, -45, 0),
             new Segment(25, "deepwalk", 1, 0, 0, 4.3, flightY, segTicks, -90, 20),
-            new Segment(26, "high", 0, 0, 0, 0.0, -flightY, segTicks, -45, 0) };
+            new Segment(26, "high", 0, 0, 0, 0.0, -flightY, segTicks, -45, 0),
+            // Элитры с y −4000 (в 2048 — от верха): 40 б/с вниз под 30° по диагонали и пике 42 б/с
+            new Segment(
+                27,
+                "elytra40",
+                d * 0.866,
+                -0.5,
+                d * 0.866,
+                40.0,
+                cubicWorld() ? -4000 : top,
+                segTicks,
+                -45,
+                30),
+            new Segment(28, "dive42", 0, -1, 0, 42.0, cubicWorld() ? -4000 : top, segTicks, -45, 80) };
         // C6: physics — проверка движения до отрезков; одна она — без отрезков полёта
         boolean physicsOnly = filter.remove("physics") && filter.isEmpty();
         if (physicsOnly || SelfTest.property("segments", "")
@@ -577,6 +591,9 @@ public final class FlightBench {
         if (tag == BAND_TAG) {
             bandProbe(server);
         }
+        if (tag >= FAST_TAG0) {
+            fastProbeServer(server, tag);
+        }
         if (ms > 100 && longTickCount.incrementAndGet() <= MAX_LONG_TICKS) {
             // Длинный тик: собственное время этапов профайлера за этот тик
             StringBuilder sb = new StringBuilder(
@@ -686,6 +703,110 @@ public final class FlightBench {
                 i));
     }
 
+    /** Первая метка отрезков элитр (elytra40, dive42) */
+    private static final int FAST_TAG0 = 27 * 2;
+    /**
+     * Элитры по тикам: {метка, 0 — сервер, не отправлено ±2, ±4, не создано ±2, в пути КБ} или {метка, 1, нет ±2, ±4}
+     */
+    private final ConcurrentLinkedQueue<double[]> fastTicks = new ConcurrentLinkedQueue<>();
+
+    /** Элитры, сервер: кубы рядом без отправки и без генерации, байты в пути */
+    private void fastProbeServer(MinecraftServer server, int tag) {
+        WorldServer sw = server == null ? null : server.worldServerForDimension(0);
+        Object sc = sw == null ? null : ((ICubicWorld) sw).eh$cubic();
+        if (!(sc instanceof CubicWorld) || server.getConfigurationManager().playerEntityList.isEmpty()) {
+            return;
+        }
+        CubicWorld cw = (CubicWorld) sc;
+        EntityPlayerMP p = (EntityPlayerMP) server.getConfigurationManager().playerEntityList.get(0);
+        int pcx = MathHelper.floor_double(p.posX) >> 4, pcy = MathHelper.floor_double(p.posY) >> 4,
+            pcz = MathHelper.floor_double(p.posZ) >> 4;
+        int absent = 0;
+        for (int cx = pcx - 2; cx <= pcx + 2; cx++) {
+            for (int cy = pcy - 2; cy <= pcy + 2; cy++) {
+                for (int cz = pcz - 2; cz <= pcz + 2; cz++) {
+                    absent += cw.peekCube(cx, cy, cz) == null ? 1 : 0;
+                }
+            }
+        }
+        fastTicks.add(
+            new double[] { tag, 0, cw.players.unsentNear(p, 2, -2, 2), cw.players.unsentNear(p, 4, -4, 4), absent,
+                cw.players.inFlight(p) / 1024.0 });
+    }
+
+    /** Элитры, клиент: кубы рядом, которых у клиента нет */
+    private void fastProbeClient(Minecraft mc, int tag) {
+        Object cc = ((ICubicWorld) mc.theWorld).eh$cubic();
+        if (cc == null) {
+            return;
+        }
+        int pcx = MathHelper.floor_double(mc.thePlayer.posX) >> 4,
+            pcy = MathHelper.floor_double(mc.thePlayer.posY) >> 4,
+            pcz = MathHelper.floor_double(mc.thePlayer.posZ) >> 4;
+        int miss2 = 0, miss4 = 0;
+        for (int cx = -4; cx <= 4; cx++) {
+            for (int cy = -4; cy <= 4; cy++) {
+                for (int cz = -4; cz <= 4; cz++) {
+                    if (CubicHooks.clientCube(cc, pcx + cx, pcy + cy, pcz + cz) == 0) {
+                        miss4++;
+                        if (Math.abs(cx) <= 2 && Math.abs(cy) <= 2 && Math.abs(cz) <= 2) {
+                            miss2++;
+                        }
+                    }
+                }
+            }
+        }
+        fastTicks.add(new double[] { tag, 1, miss2, miss4 });
+    }
+
+    /** Элитры: итог по отрезку — средние, максимумы и доля тиков с нехваткой рядом */
+    private void fastReport(String p, int tag) {
+        double[] sum = new double[6], max = new double[6];
+        int ns = 0, nc = 0, clientWith2 = 0, serverWith2 = 0, absentWith = 0;
+        for (double[] f : fastTicks) {
+            if ((int) f[0] != tag) {
+                continue;
+            }
+            int base = f[1] == 0 ? 0 : 4;
+            for (int i = 2; i < f.length; i++) {
+                sum[base + i - 2] += f[i];
+                max[base + i - 2] = Math.max(max[base + i - 2], f[i]);
+            }
+            if (f[1] == 0) {
+                ns++;
+                serverWith2 += f[2] > 0 ? 1 : 0;
+                absentWith += f[4] > 0 ? 1 : 0;
+            } else {
+                nc++;
+                clientWith2 += f[2] > 0 ? 1 : 0;
+            }
+        }
+        ns = Math.max(1, ns);
+        nc = Math.max(1, nc);
+        report.benchLine(
+            String.format(
+                Locale.ROOT,
+                "%snear client_missing32 mean=%.1f max=%.0f ticks_with=%.1f%% client_missing64 mean=%.1f max=%.0f"
+                    + " | server_unsent32 mean=%.1f max=%.0f ticks_with=%.1f%% unsent64 mean=%.1f max=%.0f"
+                    + " not_generated32 mean=%.1f max=%.0f ticks_with=%.1f%% in_flight_kb mean=%.0f max=%.0f",
+                p,
+                sum[4] / nc,
+                max[4],
+                100.0 * clientWith2 / nc,
+                sum[5] / nc,
+                max[5],
+                sum[0] / ns,
+                max[0],
+                100.0 * serverWith2 / ns,
+                sum[1] / ns,
+                max[1],
+                sum[2] / ns,
+                max[2],
+                100.0 * absentWith / ns,
+                sum[3] / ns,
+                max[3]));
+    }
+
     /** Время тика кубов и тиков блоков кубического мира (0 — мир не кубический) */
     private static long cubicTickNanos(MinecraftServer server) {
         WorldServer sw = server == null ? null : server.worldServerForDimension(0);
@@ -783,9 +904,17 @@ public final class FlightBench {
                 mc.gameSettings.sendSettingsToServer();
             }
         }
+        // Меню паузы (окно без фокуса) останавливает встроенный сервер: стенд его закрывает
+        if ((state == State.WAIT_WORLD || state == State.WARM || state == State.MOVE)
+            && mc.currentScreen instanceof net.minecraft.client.gui.GuiIngameMenu) {
+            mc.displayGuiScreen(null);
+        }
         try {
             if ((state == State.WARM || state == State.MOVE) && mc.thePlayer != null && mc.theWorld != null) {
                 trackView(mc);
+                if (phaseTag >= FAST_TAG0) {
+                    fastProbeClient(mc, phaseTag);
+                }
             }
             step(mc);
         } catch (Throwable t) {
@@ -1384,6 +1513,9 @@ public final class FlightBench {
         holes(p, moveTag);
         if (moveTag == BAND_TAG) {
             bandReport(p);
+        }
+        if (moveTag >= FAST_TAG0) {
+            fastReport(p, moveTag);
         }
         report.benchLine(
             String.format(

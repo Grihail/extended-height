@@ -14,4 +14,12 @@ public interface IRendererWait {
     boolean eh$checkWait();
 
     void eh$setCheck(int frame, boolean wait);
+
+    /** Проверка «геометрии нет» с последней пометки: 0 — не было, 2 — геометрия может быть */
+    int eh$emptyCheck();
+
+    void eh$setEmptyCheck(int result);
+
+    /** Собран пустым без прохода по блокам: состояние как после ванильной сборки без геометрии */
+    void eh$builtEmpty();
 }

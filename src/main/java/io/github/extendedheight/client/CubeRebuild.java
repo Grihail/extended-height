@@ -4,8 +4,14 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Set;
 
+import net.minecraft.block.Block;
+import net.minecraft.init.Blocks;
 import net.minecraft.world.World;
+import net.minecraft.world.chunk.NibbleArray;
+import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
+import io.github.extendedheight.core.cubic.ClientCubicWorld;
+import io.github.extendedheight.core.cubic.Cube;
 import io.github.extendedheight.core.cubic.CubicHooks;
 
 /** C6, клиент: пришедший куб не пересобирает дальних соседей; собранные без соседа чинятся вблизи камеры */
@@ -21,7 +27,8 @@ public final class CubeRebuild {
     private static int camX = Integer.MIN_VALUE, camY, camZ;
 
     // ---- счётчики стенда ----
-    public static long arrivals, neighborMarks, skippedMarks, nearFixes, staleBuilds;
+    public static long arrivals, neighborMarks, skippedMarks, nearFixes, staleBuilds, emptySkips, airSkips, builds,
+        buildNanos, scanNanos, queueSum;
 
     private CubeRebuild() {}
 
@@ -116,6 +123,103 @@ public final class CubeRebuild {
         }
     }
 
+    /** Блок по id: 0 — не считался, 1 — непрозрачный обычный куб без тайла, 2 — иначе */
+    private static final byte[] PLAIN = new byte[4096];
+
+    private static boolean plain(int id) {
+        byte p = PLAIN[id];
+        if (p == 0) {
+            Block b = Block.getBlockById(id);
+            boolean yes = b != null && b != Blocks.air
+                && b.isOpaqueCube()
+                && b.renderAsNormalBlock()
+                && b.getRenderType() == 0;
+            for (int m = 0; yes && m < 16; m++) {
+                yes = !b.hasTileEntity(m);
+            }
+            PLAIN[id] = p = (byte) (yes ? 1 : 2);
+        }
+        return p == 1;
+    }
+
+    private static int id(byte[] lsb, NibbleArray msb, int i) {
+        int id = lsb[i] & 255;
+        if (msb != null) {
+            id |= (i & 1) == 0 ? (msb.data[i >> 1] & 15) << 8 : (msb.data[i >> 1] >> 4 & 15) << 8;
+        }
+        return id;
+    }
+
+    /** Все блоки хранилища — непрозрачные обычные кубы */
+    private static boolean allPlain(ExtendedBlockStorage ebs) {
+        byte[] lsb = ebs.getBlockLSBArray();
+        NibbleArray msb = ebs.getBlockMSBArray();
+        for (int i = 0; i < 4096; i++) {
+            if (!plain(id(lsb, msb, i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Слой соседа у общей грани (ось, сторона) — весь непрозрачный */
+    private static boolean facePlain(ExtendedBlockStorage ebs, int axis, int at) {
+        if (ebs == null || ebs.isEmpty()) {
+            return false;
+        }
+        byte[] lsb = ebs.getBlockLSBArray();
+        NibbleArray msb = ebs.getBlockMSBArray();
+        for (int a = 0; a < 16; a++) {
+            for (int b = 0; b < 16; b++) {
+                // Индекс хранилища: y << 8 | z << 4 | x
+                int i = axis == 0 ? a << 8 | b << 4 | at : axis == 1 ? at << 8 | a << 4 | b : a << 8 | at << 4 | b;
+                if (!plain(id(lsb, msb, i))) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Рендерер куба точно без геометрии: куб пустой или весь из непрозрачных обычных блоков под такими же гранями
+     * соседей (ваниль собрала бы его пустым). 1 — пустой, 2 — геометрия может быть, 0 — не все соседи пришли
+     */
+    public static int noGeometry(Object cubic, int cx, int cy, int cz) {
+        ClientCubicWorld cw = (ClientCubicWorld) cubic;
+        Cube c = cw.peekCube(cx, cy, cz);
+        if (c == null) {
+            return 0;
+        }
+        ExtendedBlockStorage ebs = c.storage();
+        if (ebs == null || ebs.isEmpty()) {
+            airSkips++;
+            return 1;
+        }
+        ExtendedBlockStorage[] n = new ExtendedBlockStorage[6];
+        for (int d = 0; d < 6; d++) {
+            Cube nc = cw.peekCube(
+                cx + (d == 0 ? 1 : d == 1 ? -1 : 0),
+                cy + (d == 2 ? 1 : d == 3 ? -1 : 0),
+                cz + (d == 4 ? 1 : d == 5 ? -1 : 0));
+            if (nc == null) {
+                return 0;
+            }
+            n[d] = nc.storage();
+        }
+        if (!allPlain(ebs)) {
+            return 2;
+        }
+        // Грань соседа: +x — его x = 0, -x — x = 15 и так же по y и z
+        for (int d = 0; d < 6; d++) {
+            if (!facePlain(n[d], d >> 1, (d & 1) == 0 ? 0 : 15)) {
+                return 2;
+            }
+        }
+        emptySkips++;
+        return 1;
+    }
+
     /** Новый мир: пометки сбрасываются */
     public static void reset() {
         STALE.clear();
@@ -136,6 +240,18 @@ public final class CubeRebuild {
             + nearFixes
             + ", stale builds "
             + staleBuilds
+            + ", solid skips "
+            + emptySkips
+            + ", builds "
+            + builds
+            + String.format(
+                java.util.Locale.ROOT,
+                " (%.0f ms), scans %.0f ms, queue sum %d",
+                buildNanos / 1e6,
+                scanNanos / 1e6,
+                queueSum)
+            + ", air skips "
+            + airSkips
             + ", stale "
             + STALE.size();
     }
