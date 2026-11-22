@@ -513,7 +513,7 @@ public final class CubicLight implements CubePipeline.SkyView {
             cube.dirty = true;
         }
         col.lightDebts.remove(cube.cy);
-        Arrays.fill(cols, null);
+        SafeFill.fill(cols, null);
         relights++;
         relightNanos += System.nanoTime() - t0;
     }

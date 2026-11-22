@@ -461,8 +461,8 @@ public final class PlayerCubeMap {
             send(vw, tp);
         }
         tilePackets.clear();
-        Arrays.fill(candCube, 0, n, null);
-        Arrays.fill(candSent, 0, n, null);
+        SafeFill.fill(candCube, 0, n, null);
+        SafeFill.fill(candSent, 0, n, null);
         if (vw.staleCount < 0) {
             vw.staleCount = 0;
         }

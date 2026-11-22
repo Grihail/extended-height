@@ -143,8 +143,8 @@ public final class Cube {
 
     /** Пересчёт обеих масок по хранилищу */
     public void recalcMasks() {
-        java.util.Arrays.fill(opaque, 0);
-        java.util.Arrays.fill(nonAir, 0);
+        SafeFill.fill(opaque, 0);
+        SafeFill.fill(nonAir, 0);
         if (storage == null || storage.isEmpty()) {
             return;
         }

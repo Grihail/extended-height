@@ -178,8 +178,8 @@ public final class SurfaceIndex {
         if (cacheValid) {
             return;
         }
-        Arrays.fill(topOpaque, NONE);
-        Arrays.fill(topNonAir, NONE);
+        SafeFill.fill(topOpaque, NONE);
+        SafeFill.fill(topNonAir, NONE);
         int leftOpaque = 256, leftNonAir = 256;
         for (int i = runs.size() - 1; i >= 0 && (leftOpaque > 0 || leftNonAir > 0); i--) {
             Run r = runs.get(i);

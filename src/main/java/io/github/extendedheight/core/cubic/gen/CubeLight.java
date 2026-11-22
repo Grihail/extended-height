@@ -5,6 +5,7 @@ import java.util.Arrays;
 import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
+import io.github.extendedheight.core.cubic.SafeFill;
 import io.github.extendedheight.core.gen.BlockTables;
 
 /** C4: свет куба — наименьшая неподвижная точка computeLightValue по 27 кубам; небо — выше верха в области */
@@ -197,7 +198,7 @@ public final class CubeLight {
         public void reset() {
             missingMask = 0;
             centerOpaque = false;
-            Arrays.fill(blockedAbove, 0);
+            SafeFill.fill(blockedAbove, 0);
         }
 
         /** Столбик (x, z) области закрыт сверху */
@@ -245,12 +246,12 @@ public final class CubeLight {
                 state = 1;
             }
             if (state == 1) {
-                Arrays.fill(out.skyl, (byte) 0);
+                SafeFill.fill(out.skyl, (byte) 0);
                 out.skyZero = true;
                 out.skyFull = false;
                 out.skyDefault = true;
             } else if (state == 2) {
-                Arrays.fill(out.skyl, (byte) 0xFF);
+                SafeFill.fill(out.skyl, (byte) 0xFF);
                 out.skyZero = false;
                 out.skyFull = true;
                 out.skyDefault = true;
@@ -266,7 +267,7 @@ public final class CubeLight {
                 out.blockZero = isZero(out.block);
                 w.clear();
             } else {
-                Arrays.fill(out.block, (byte) 0);
+                SafeFill.fill(out.block, (byte) 0);
                 out.blockZero = true;
             }
         } finally {
@@ -315,8 +316,8 @@ public final class CubeLight {
         }
 
         void unbind() {
-            Arrays.fill(lsb, null);
-            Arrays.fill(msb, null);
+            SafeFill.fill(lsb, null);
+            SafeFill.fill(msb, null);
         }
 
         /** Действующая непрозрачность клетки; незагруженный куб — стена */
@@ -547,7 +548,7 @@ public final class CubeLight {
                 l[t[k]] = 0;
             }
             touched = 0;
-            Arrays.fill(size, 0);
+            SafeFill.fill(size, 0);
         }
     }
 }

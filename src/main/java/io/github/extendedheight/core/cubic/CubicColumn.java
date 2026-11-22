@@ -1,7 +1,6 @@
 package io.github.extendedheight.core.cubic;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -200,7 +199,7 @@ public final class CubicColumn {
         for (int i = 0; i < 256; i++) {
             hm[i] = heightAt(i & 15, i >> 4);
         }
-        Arrays.fill(chunk.precipitationHeightMap, -999);
+        SafeFill.fill(chunk.precipitationHeightMap, -999);
         finishHeights();
     }
 

@@ -32,6 +32,7 @@ import io.github.extendedheight.api.gen.CubicColumnContext;
 import io.github.extendedheight.api.gen.ICubicGenerator;
 import io.github.extendedheight.core.cubic.CubePos;
 import io.github.extendedheight.core.cubic.CubeWriter;
+import io.github.extendedheight.core.cubic.SafeFill;
 import io.github.extendedheight.core.gen.BlockTables;
 import io.github.extendedheight.core.gen.TerrainPool;
 import io.github.extendedheight.core.gen.ViewOrder;
@@ -53,7 +54,7 @@ public final class CubePipeline {
     /** Верх несгенерированной колонки по подсказке: куб подсказки (не выше пустой зоны) или NONE */
     public static int[] hintTops(CubicColumnContext ctx) {
         int[] t = new int[256];
-        java.util.Arrays.fill(t, NONE);
+        SafeFill.fill(t, NONE);
         if (ctx == null || benchIgnoreHints) {
             return t;
         }
@@ -180,7 +181,7 @@ public final class CubePipeline {
         ColumnInfo c = columns.get(k);
         if (c == null) {
             byte[] b = new byte[256];
-            java.util.Arrays.fill(b, (byte) -1);
+            SafeFill.fill(b, (byte) -1);
             CubicColumnContext ctx = new CubicColumnContext(seed, cx, cz, b);
             gen.generateColumn(ctx);
             c = new ColumnInfo(ctx, b);

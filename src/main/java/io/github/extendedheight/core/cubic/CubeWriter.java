@@ -1,7 +1,5 @@
 package io.github.extendedheight.core.cubic;
 
-import java.util.Arrays;
-
 import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
 import net.minecraft.world.chunk.NibbleArray;
@@ -81,7 +79,7 @@ public final class CubeWriter implements SectionWriter {
     private void fillRange(Block block, int meta, int from, int to) {
         dirty = true;
         int id = idOf(block);
-        Arrays.fill(ebs.getBlockLSBArray(), from, to, (byte) id);
+        SafeFill.fill(ebs.getBlockLSBArray(), from, to, (byte) id);
         NibbleArray msb = ebs.getBlockMSBArray();
         if (id > 255 && msb == null) {
             msb = new NibbleArray(4096, 4);
@@ -89,10 +87,10 @@ public final class CubeWriter implements SectionWriter {
         }
         if (msb != null) {
             int hi = id > 255 ? id >> 8 & 15 : 0;
-            Arrays.fill(msb.data, from >> 1, to >> 1, (byte) (hi | hi << 4));
+            SafeFill.fill(msb.data, from >> 1, to >> 1, (byte) (hi | hi << 4));
         }
         int m = meta & 15;
-        Arrays.fill(ebs.getMetadataArray().data, from >> 1, to >> 1, (byte) (m | m << 4));
+        SafeFill.fill(ebs.getMetadataArray().data, from >> 1, to >> 1, (byte) (m | m << 4));
     }
 
     @Override
