@@ -5,13 +5,43 @@ import net.minecraft.init.Blocks;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldType;
 
+import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.core.CubicRegistry;
 import io.github.extendedheight.core.ICubicWorld;
+import io.github.extendedheight.core.YBounds;
 
 /** Кубические миры: весь Y для своего кода, чужие видят 0…255; <b>экспериментальное API</b> (C2) */
 public final class CubicWorlds {
 
+    /** Экспериментальное (API 1.1): режим мира */
+    public enum Mode {
+        /** Ванильная высота 0…255 */
+        VANILLA,
+        /** Фиксированный расширенный диапазон (ExtendedHeight.getRange) */
+        FIXED,
+        /** Кубический мир: весь Y до предела ±2^25 */
+        CUBIC
+    }
+
     private CubicWorlds() {}
+
+    /** Экспериментальное (API 1.1): режим мира, сервер и клиент */
+    public static Mode mode(World world) {
+        if (isCubic(world)) {
+            return Mode.CUBIC;
+        }
+        return ExtendedHeight.isExtended(world) ? Mode.FIXED : Mode.VANILLA;
+    }
+
+    /** Экспериментальное (API 1.1): настоящий нижний y мира; у кубического — предел, а не окно 0…255 */
+    public static int minY(World world) {
+        return YBounds.minY(world);
+    }
+
+    /** Экспериментальное (API 1.1): настоящий верхний y мира (включительно); у кубического — предел */
+    public static int maxY(World world) {
+        return YBounds.maxYExcl(world) - 1;
+    }
 
     /** Запросить кубический режим для измерения; звать до создания измерения (pre-init/init) */
     public static void registerCubic(int dimensionId) {
@@ -54,7 +84,7 @@ public final class CubicWorlds {
         return isCubic(world) && io.github.extendedheight.core.cubic.CubicAccess.loadCube(world, cx, cy, cz);
     }
 
-    /** Экспериментальное (C6): держать куб загруженным тикетом Forge; колонка тоже встаёт в тикет */
+    /** Экспериментальное (C6): держать куб тикетом Forge; колонка тоже в тикете, в некубическом мире — она целиком */
     public static void forceCube(net.minecraftforge.common.ForgeChunkManager.Ticket ticket, int cx, int cy, int cz) {
         io.github.extendedheight.core.cubic.CubicTickets.forceCube(ticket, cx, cy, cz);
     }

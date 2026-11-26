@@ -7,7 +7,7 @@ import io.github.extendedheight.api.ExtendedChunkPrimer;
 import io.github.extendedheight.api.HeightRange;
 import io.github.extendedheight.core.gen.TerrainPool;
 
-/** Сборка чанков {@link IParallelTerrain}. <b>Экспериментальное API</b> (G5, версия API 1.1.0). */
+/** Сборка чанков {@link IParallelTerrain}. <b>Экспериментальное API</b> (G5, API 1.1). */
 public final class ParallelTerrain {
 
     private ParallelTerrain() {}

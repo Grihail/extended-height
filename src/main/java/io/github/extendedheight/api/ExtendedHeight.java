@@ -10,7 +10,7 @@ import io.github.extendedheight.core.RangeRegistry;
 public final class ExtendedHeight {
 
     /** Версия API MAJOR.MINOR: MAJOR — несовместимые изменения, MINOR — добавления; совпадает с FML @API */
-    public static final String API_VERSION = "1.0";
+    public static final String API_VERSION = "1.1";
 
     private ExtendedHeight() {}
 

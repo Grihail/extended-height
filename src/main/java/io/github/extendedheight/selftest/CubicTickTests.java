@@ -11,6 +11,8 @@ import java.util.UUID;
 import net.minecraft.block.Block;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityLiving;
+import net.minecraft.entity.EnumCreatureType;
+import net.minecraft.entity.monster.EntityWitch;
 import net.minecraft.entity.monster.IMob;
 import net.minecraft.entity.passive.EntityPig;
 import net.minecraft.init.Blocks;
@@ -21,16 +23,26 @@ import net.minecraft.world.ChunkCache;
 import net.minecraft.world.ChunkCoordIntPair;
 import net.minecraft.world.NextTickListEntry;
 import net.minecraft.world.WorldServer;
+import net.minecraft.world.biome.BiomeGenBase;
 import net.minecraftforge.common.ForgeChunkManager;
+import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.common.util.FakePlayerFactory;
 
 import com.mojang.authlib.GameProfile;
 
 import cpw.mods.fml.common.Loader;
+import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import io.github.extendedheight.ExtendedHeightMod;
+import io.github.extendedheight.api.ExtendedHeight;
+import io.github.extendedheight.api.VoidEffects;
+import io.github.extendedheight.api.gen.CubeEvent;
 import io.github.extendedheight.api.gen.CubicWorlds;
+import io.github.extendedheight.api.gen.DimensionProviders;
+import io.github.extendedheight.api.gen.HeightSpawns;
+import io.github.extendedheight.api.gen.HeightWeather;
 import io.github.extendedheight.core.ICubicWorld;
+import io.github.extendedheight.core.VoidEffectsResolver;
 import io.github.extendedheight.core.cubic.Cube;
 import io.github.extendedheight.core.cubic.CubicColumn;
 import io.github.extendedheight.core.cubic.CubicHooks;
@@ -76,14 +88,17 @@ final class CubicTickTests {
             player.setPosition(X0 + 8.5, Y0, Z0 + 8.5);
             w.playerEntities.add(player);
             settle(400);
+            api11();
             tickIndex();
             sandShaft();
             waterShaft();
             clock();
             randomTicksAndWeather();
+            heightWeather();
             entities();
             chunkCache();
             mobSpawn();
+            heightSpawnRules();
             tickets();
             hintCheck();
             windowContract();
@@ -238,6 +253,125 @@ final class CubicTickTests {
                 CubicWorlds.surfaceTop(w, x, z),
                 cw.spawnPointGenerates - gen0,
                 ms));
+    }
+
+    /** Ловит CubeEvent.Load одного куба: число событий и признак isNew последнего */
+    public static final class LoadProbe {
+
+        private final WorldServer world;
+        private final int cx, cy, cz;
+        int events;
+        boolean lastNew;
+
+        LoadProbe(WorldServer world, int cx, int cy, int cz) {
+            this.world = world;
+            this.cx = cx;
+            this.cy = cy;
+            this.cz = cz;
+        }
+
+        @SubscribeEvent
+        public void onLoad(CubeEvent.Load e) {
+            if (e.world == world && e.cx == cx && e.cy == cy && e.cz == cz) {
+                events++;
+                lastNew = e.isNew;
+            }
+        }
+    }
+
+    /** API 1.1: isNew у CubeEvent.Load, режим и пределы мира, биом и пустота по id измерения */
+    private void api11() {
+        // Новый куб вдали от опытов: генерация — isNew, выгрузка и загрузка с диска — нет
+        int cx = (X0 >> 4) - 30, cy = (Y0 >> 4) + 3, cz = (Z0 >> 4) - 30;
+        LoadProbe probe = new LoadProbe(w, cx, cy, cz);
+        MinecraftForge.EVENT_BUS.register(probe);
+        int genEvents, diskEvents;
+        boolean genNew, diskNew, wasLoaded, unloaded, loaded;
+        try {
+            wasLoaded = CubicWorlds.isCubeLoaded(w, cx, cy, cz);
+            Cube c = cw.provideCube(cx, cy, cz);
+            genEvents = probe.events;
+            genNew = probe.lastNew;
+            unloaded = c != null && cw.unloadCube(cw.peekColumn(cx, cz), c, false);
+            loaded = cw.loadCube(cx, cy, cz) != null;
+            diskEvents = probe.events - genEvents;
+            diskNew = probe.lastNew;
+        } finally {
+            MinecraftForge.EVENT_BUS.unregister(probe);
+        }
+        t.check(
+            "API 1.1: CubeEvent.Load.isNew is true after generation and false after a load from disk",
+            !wasLoaded && genEvents == 1 && genNew && unloaded && loaded && diskEvents == 1 && !diskNew,
+            "was loaded " + wasLoaded
+                + ", generated: events "
+                + genEvents
+                + " isNew "
+                + genNew
+                + "; unloaded "
+                + unloaded
+                + ", from disk: loaded "
+                + loaded
+                + " events "
+                + diskEvents
+                + " isNew "
+                + diskNew);
+        // Режим и настоящие пределы: кубический — предел мира, верхний мир — его диапазон
+        WorldServer ow = server.worldServerForDimension(0);
+        CubicWorlds.Mode om = CubicWorlds.mode(ow);
+        boolean limits = CubicWorlds.mode(w) == CubicWorlds.Mode.CUBIC && CubicWorlds.minY(w) == cw.minCubeY << 4
+            && CubicWorlds.maxY(w) == (cw.maxCubeYExcl << 4) - 1
+            && CubicWorlds.minY(w) == -(1 << 25)
+            && CubicWorlds.maxY(w) == (1 << 25) - 1
+            && ExtendedHeight.getMinY(w) == 0
+            && ExtendedHeight.getMaxY(w) == 255
+            && om == (ExtendedHeight.isExtended(ow) ? CubicWorlds.Mode.FIXED : CubicWorlds.Mode.VANILLA)
+            && CubicWorlds.minY(ow) == ExtendedHeight.getMinY(ow)
+            && CubicWorlds.maxY(ow) == ExtendedHeight.getMaxY(ow);
+        t.check(
+            "API 1.1: CubicWorlds.mode, minY, maxY (cubic: the world limit, not the 0..255 window)",
+            limits,
+            "dim " + DIM
+                + " "
+                + CubicWorlds.mode(w)
+                + " "
+                + CubicWorlds.minY(w)
+                + ".."
+                + CubicWorlds.maxY(w)
+                + ", dim 0 "
+                + om
+                + " "
+                + CubicWorlds.minY(ow)
+                + ".."
+                + CubicWorlds.maxY(ow));
+        // Биом и пустота по id измерения: важнее WorldProvider, после снятия — как было
+        int bx = X0 + 8, by = Y0, bz = Z0 + 8;
+        BiomeGenBase before = ExtendedHeight.getBiome(w, bx, by, bz);
+        VoidEffects mine = VoidEffects.of(true, -77, 0.25F);
+        BiomeGenBase reg;
+        VoidEffects regV;
+        DimensionProviders.registerBiomeAt(DIM, (world, x, y, z, column) -> BiomeGenBase.desert);
+        DimensionProviders.registerVoidEffects(DIM, world -> mine);
+        try {
+            reg = ExtendedHeight.getBiome(w, bx, by, bz);
+            regV = VoidEffectsResolver.worldChoice(w);
+        } finally {
+            DimensionProviders.unregisterBiomeAt(DIM);
+            DimensionProviders.unregisterVoidEffects(DIM);
+        }
+        BiomeGenBase after = ExtendedHeight.getBiome(w, bx, by, bz);
+        VoidEffects afterV = VoidEffectsResolver.worldChoice(w);
+        t.check(
+            "API 1.1: biome-at and void effects registered by dimension id win over the WorldProvider; removable",
+            reg == BiomeGenBase.desert && regV == mine && after == before && afterV != mine,
+            "registered " + reg.biomeName
+                + " / void "
+                + (regV == mine)
+                + ", before "
+                + before.biomeName
+                + ", after "
+                + after.biomeName
+                + " / void "
+                + (afterV == mine));
     }
 
     /** Индекс тиков по кубам: совпадает с перебором очереди; выгрузка и загрузка куба переносят его тики */
@@ -657,6 +791,150 @@ final class CubicTickTests {
         RootsCubicGenerator.spawnMobs = false;
         t.info("cubic-world: spawn " + cw.spawner.stats() + "; hostile in world " + hostile);
         move(X0 + 8.5, Y0, Z0 + 8.5);
+    }
+
+    /** Погода по высоте: провайдер «снег выше Y0 − 15» — снег на верхней площадке, на нижней ничего */
+    private void heightWeather() {
+        int ax = ((X0 >> 4) + 3) << 4, az = ((Z0 >> 4) - 3) << 4, bx = ax + 16;
+        int yA = Y0, yB = Y0 - 30;
+        int top = loadedTop(ax, Y0, az);
+        platform(ax, az, yA, top);
+        platform(bx, az, yB, top);
+        HeightWeather.register(
+            DIM,
+            (world, x, y, z, biome) -> y > Y0 - 15 ? HeightWeather.Precipitation.SNOW
+                : HeightWeather.Precipitation.NONE);
+        try {
+            int precA = w.getPrecipitationHeight(ax + 5, az + 5), precB = w.getPrecipitationHeight(bx + 5, az + 5);
+            HeightWeather.Precipitation kA = HeightWeather.at(w, ax + 5, precA, az + 5);
+            HeightWeather.Precipitation kB = HeightWeather.at(w, bx + 5, precB, az + 5);
+            rain(1.0F);
+            for (int i = 0; i < 800; i++) {
+                tick(true, false);
+            }
+            rain(0.0F);
+            int snowA = 0, snowB = 0;
+            for (int dx = 0; dx < 16; dx++) {
+                for (int dz = 0; dz < 16; dz++) {
+                    snowA += CubicWorlds.peekBlock(w, ax + dx, yA + 1, az + dz) == Blocks.snow_layer ? 1 : 0;
+                    snowB += CubicWorlds.peekBlock(w, bx + dx, yB + 1, az + dz) == Blocks.snow_layer ? 1 : 0;
+                }
+            }
+            t.check(
+                "height weather: precipitation height and kind by provider, snow only above the line",
+                precA == yA + 1 && precB == yB + 1
+                    && kA == HeightWeather.Precipitation.SNOW
+                    && kB == HeightWeather.Precipitation.NONE
+                    && snowA > 0
+                    && snowB == 0,
+                "upper top " + precA
+                    + " "
+                    + kA
+                    + " snow "
+                    + snowA
+                    + ", lower top "
+                    + precB
+                    + " "
+                    + kB
+                    + " snow "
+                    + snowB);
+        } finally {
+            HeightWeather.unregister(DIM);
+        }
+    }
+
+    /** Площадка из камня на всю колонку на высоте y, над ней воздух до top */
+    private void platform(int x0, int z0, int y, int top) {
+        for (int dx = 0; dx < 16; dx++) {
+            for (int dz = 0; dz < 16; dz++) {
+                w.setBlock(x0 + dx, y, z0 + dz, Blocks.stone, 0, 2);
+                for (int yy = y + 1; yy <= top; yy++) {
+                    if (CubicWorlds.peekBlock(w, x0 + dx, yy, z0 + dz) != Blocks.air) {
+                        w.setBlock(x0 + dx, yy, z0 + dz, Blocks.air, 0, 2);
+                    }
+                }
+            }
+        }
+    }
+
+    /** Правило спавна по высоте: ведьмы только на −2000…−1000 (выбор и настоящий спавн) */
+    private void heightSpawnRules() {
+        RootsCubicGenerator.spawnMobs = true;
+        HeightSpawns.Rule rule = HeightSpawns.rule(EntityWitch.class, EnumCreatureType.monster)
+            .weight(100)
+            .between(-2000, -1000)
+            .replace()
+            .only()
+            .register();
+        try {
+            int x = X0 + 8, z = Z0 + 8;
+            int inWitch = 0, aboveWitch = 0, aboveAny = 0, belowWitch = 0;
+            for (int i = 0; i < 2000; i++) {
+                BiomeGenBase.SpawnListEntry a = HeightSpawns.pick(w, EnumCreatureType.monster, x, -1500, z);
+                inWitch += a != null && a.entityClass == EntityWitch.class ? 1 : 0;
+                BiomeGenBase.SpawnListEntry b = HeightSpawns.pick(w, EnumCreatureType.monster, x, -600, z);
+                if (b != null) {
+                    aboveAny++;
+                    aboveWitch += b.entityClass == EntityWitch.class ? 1 : 0;
+                }
+                BiomeGenBase.SpawnListEntry c = HeightSpawns.pick(w, EnumCreatureType.monster, x, -2001, z);
+                belowWitch += c != null && c.entityClass == EntityWitch.class ? 1 : 0;
+            }
+            boolean biomeWitch = false;
+            for (Object o : w.getChunkProvider()
+                .getPossibleCreatures(EnumCreatureType.monster, x, -600, z)) {
+                biomeWitch |= ((BiomeGenBase.SpawnListEntry) o).entityClass == EntityWitch.class;
+            }
+            t.check(
+                "height spawn rule: witch picked only in -2000..-1000",
+                inWitch == 2000 && aboveAny > 0 && aboveWitch == 0 && belowWitch == 0,
+                "in range witch " + inWitch
+                    + "/2000, at -600 picks "
+                    + aboveAny
+                    + " (witch "
+                    + aboveWitch
+                    + ", biome list has witch "
+                    + biomeWitch
+                    + "), at -2001 witch "
+                    + belowWitch);
+            // Настоящий спавн на глубине −1500
+            move(X0 + 8.5, -1500, Z0 + 8.5);
+            long spawned0 = cw.spawner.spawned;
+            for (int i = 0; i < 400; i++) {
+                tick(false, true);
+                CubicHooks.spawnMobs(cw, true, false, false);
+            }
+            int witches = 0, others = 0, witchesOut = 0;
+            for (Object o : w.loadedEntityList) {
+                if (o instanceof EntityWitch) {
+                    witches++;
+                    double y = ((Entity) o).posY;
+                    witchesOut += y < -2000 || y >= -999 ? 1 : 0;
+                } else if (o instanceof IMob) {
+                    others++;
+                }
+            }
+            t.check(
+                "height spawn rule: witches spawn at depth -1500, only witches, none outside the range",
+                witches > 0 && others == 0 && witchesOut == 0,
+                "witches " + witches
+                    + " (outside "
+                    + witchesOut
+                    + "), other hostile "
+                    + others
+                    + ", spawned +"
+                    + (cw.spawner.spawned - spawned0));
+        } finally {
+            HeightSpawns.unregister(rule);
+            RootsCubicGenerator.spawnMobs = false;
+            for (Object o : w.loadedEntityList) {
+                if (o instanceof IMob) {
+                    ((Entity) o).setDead();
+                }
+            }
+            tick(false, true);
+            move(X0 + 8.5, Y0, Z0 + 8.5);
+        }
     }
 
     /** Тикеты: колонка с тайлами держит их кубы ±1 (не больше 64); forceCube держит куб; без тикета — выгрузка */

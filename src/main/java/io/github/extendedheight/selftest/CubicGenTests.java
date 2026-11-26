@@ -8,6 +8,9 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import net.minecraft.init.Blocks;
 import net.minecraft.server.MinecraftServer;
@@ -23,7 +26,9 @@ import io.github.extendedheight.api.gen.CubeContext;
 import io.github.extendedheight.api.gen.CubeHint;
 import io.github.extendedheight.api.gen.CubeRegion;
 import io.github.extendedheight.api.gen.CubicColumnContext;
+import io.github.extendedheight.api.gen.CubicDecorators;
 import io.github.extendedheight.api.gen.CubicWorlds;
+import io.github.extendedheight.api.gen.ICubicDecorator;
 import io.github.extendedheight.api.gen.ICubicGenerator;
 import io.github.extendedheight.core.EhConfig;
 import io.github.extendedheight.core.ICubicWorld;
@@ -31,6 +36,7 @@ import io.github.extendedheight.core.cubic.Cube;
 import io.github.extendedheight.core.cubic.CubicColumn;
 import io.github.extendedheight.core.cubic.CubicHooks;
 import io.github.extendedheight.core.cubic.CubicWorld;
+import io.github.extendedheight.core.cubic.gen.CubeDecorators;
 import io.github.extendedheight.core.cubic.gen.CubePipeline;
 import io.github.extendedheight.core.gen.TerrainPool;
 
@@ -95,6 +101,7 @@ final class CubicGenTests {
         int threads0 = EhConfig.terrainThreads;
         try {
             determinism(g, seed);
+            decorators(g, seed);
             cost(g, seed);
             EhConfig.terrainThreads = threads0;
             worldMatchesPipeline(cw, g, seed);
@@ -195,8 +202,15 @@ final class CubicGenTests {
     }
 
     private long[] run(ICubicGenerator g, long seed, int threads, int seg, List<int[]> box, String routeName) {
+        return run(g, seed, threads, seg, box, routeName, CubeDecorators.NONE, null);
+    }
+
+    /** Прогон коробки с декораторами; keep — куда сложить готовые кубы (или null) */
+    private long[] run(ICubicGenerator g, long seed, int threads, int seg, List<int[]> box, String routeName,
+        CubeDecorators.Entry[] decos, List<CubePipeline.Ready> keep) {
         EhConfig.terrainThreads = threads;
-        CubePipeline p = new CubePipeline(seed, g, seg);
+        CubePipeline p = new CubePipeline(seed, g, seg, true, null, decos);
+        last = p;
         List<int[]> ring = new ArrayList<>();
         for (int[] c : box) {
             ring.add(
@@ -209,7 +223,11 @@ final class CubicGenTests {
         long[] out = new long[box.size()];
         for (int i = 0; i < box.size(); i++) {
             int[] c = box.get(i);
-            out[i] = hash(p.provide(c[0], c[1], c[2]));
+            CubePipeline.Ready r = p.provide(c[0], c[1], c[2]);
+            out[i] = hash(r);
+            if (keep != null) {
+                keep.add(r);
+            }
         }
         p.cancel();
         t.check(
@@ -310,6 +328,277 @@ final class CubicGenTests {
 
         @Override
         public void decorate(CubeRegion region) {}
+    }
+
+    // ---- 1б. декораторы чужих модов (ICubicDecorator) ----
+
+    /** y меток: середины окон wy = −313 и 312 */
+    static final int DEEP_Y = -5000, SKY_Y = 5000;
+    private static boolean decoratorsRegistered;
+    /** Конвейер последнего прогона run */
+    private CubePipeline last;
+    /** Окна, где метка ставилась: «y:wx:wz» */
+    static final Set<String> MARKED = ConcurrentHashMap.newKeySet();
+
+    /** Декораторы стенда выбирают только генератор-обёртку Probe: мир 4264 их не видит */
+    private static void registerDecorators() {
+        if (decoratorsRegistered) {
+            return;
+        }
+        decoratorsRegistered = true;
+        // Порядок регистрации нарочно не совпадает с порядком вызова
+        CubicDecorators.register("ehtest:deep", new DeepMarker());
+        CubicDecorators.register("ehtest:never", new Never());
+        CubicDecorators.register("ehtest:sky", new SkyMarker());
+        CubicDecorators.register("ehtest:boom", new Boom());
+    }
+
+    /** Метки на −5000 и +5000, хеши по маршрутам и потокам, вне диапазона — мир прежний, исключение не мешает */
+    private void decorators(ICubicGenerator g, long seed) {
+        registerDecorators();
+        Probe probe = new Probe(g);
+        CubeDecorators.Entry[] world = CubeDecorators.resolve(DIM, g), mine = CubeDecorators.resolve(DIM, probe);
+        StringBuilder ids = new StringBuilder();
+        for (CubeDecorators.Entry e : mine) {
+            ids.append(ids.length() == 0 ? "" : ",")
+                .append(e.id);
+        }
+        t.check(
+            "decorators: none for the Roots world; for the probe generator by priority, then id",
+            world.length == 0 && "ehtest:sky,ehtest:boom,ehtest:deep".equals(ids.toString()),
+            world.length + " / " + ids);
+        int seg = CubePipeline.segmentFor(g);
+        // Вне своего диапазона y декораторы ничего не меняют
+        List<int[]> origin = box(0, 0, 0, 1, 1);
+        long[] plain = run(g, seed, 2, seg, origin, "raster");
+        long[] probed = run(probe, seed, 2, seg, origin, "raster", mine, null);
+        t.check(
+            "decorators outside their y range leave cubes unchanged (" + plain.length + " cubes)",
+            Arrays.equals(plain, probed),
+            differ(plain, probed) + " differ");
+        long logged0 = CubeDecorators.failuresLogged.get();
+        long errors = 0, calls = 0;
+        for (int y : new int[] { DEEP_Y, SKY_Y }) {
+            List<int[]> box = box(0, y >> 4, 0, 1, 1);
+            List<CubePipeline.Ready> cubes = new ArrayList<>();
+            long[] ref = run(probe, seed, 0, seg, box, "raster", mine, cubes);
+            errors += last.decoErrors.get();
+            calls += last.decoCalls.get();
+            int marks = markers(cubes, y);
+            // Окна с серединой в коробке, где метка ставилась: на глубине окно бывает целиком пустым
+            int expected = 0;
+            for (int wx = -1; wx <= 1; wx++) {
+                for (int wz = -1; wz <= 1; wz++) {
+                    expected += MARKED.contains(y + ":" + wx + ":" + wz) ? 1 : 0;
+                }
+            }
+            t.info("cubic-gen decorators y = " + y + ": " + last.stats());
+            t.check(
+                "decorator markers at y = " + y + ": one per marked window with its middle in the box",
+                marks == expected && expected >= (y == SKY_Y ? 9 : 5),
+                marks + " found, " + expected + " windows marked of 9");
+            Object[][] runs = { { 1, "spiral" }, { 2, "reverse" }, { 2, "up" }, { 4, "down" } };
+            for (Object[] r : runs) {
+                long[] h = run(probe, seed, (Integer) r[0], seg, box, (String) r[1], mine, null);
+                errors += last.decoErrors.get();
+                t.check(
+                    "decorated cubes identical at y = " + y + ": " + r[0] + " threads, route " + r[1],
+                    Arrays.equals(h, ref),
+                    differ(h, ref) + " of " + ref.length + " differ");
+            }
+        }
+        t.check(
+            "decorator exceptions caught and counted, logged once per class; writes outside the window refused",
+            errors > 1 && CubeDecorators.failuresLogged.get() - logged0 == 1 && DeepMarker.outside.get() == 0,
+            "errors " + errors
+                + ", calls "
+                + calls
+                + ", logged +"
+                + (CubeDecorators.failuresLogged.get() - logged0)
+                + ", outside writes accepted "
+                + DeepMarker.outside.get());
+        // Небо вдали от декоратора пустых окон — по-прежнему даром, его диапазон — считается
+        CubePipeline p = new CubePipeline(seed, probe, seg, true, null, mine);
+        p.provide(0, 400, 0);
+        long far = p.terrainJobs.get();
+        p.provide(0, SKY_Y >> 4, 0);
+        long near = p.terrainJobs.get() - far;
+        p.cancel();
+        t.check(
+            "empty-window decorator: sky far from its range stays free, its range is computed",
+            far == 0 && near > 0,
+            "terrain jobs far " + far + ", near " + near);
+    }
+
+    /** Шерсть в слое y среди кубов */
+    private static int markers(List<CubePipeline.Ready> cubes, int y) {
+        int n = 0;
+        for (CubePipeline.Ready r : cubes) {
+            if (r.cy != y >> 4 || r.ebs == null) {
+                continue;
+            }
+            for (int i = 0; i < 256; i++) {
+                if (r.ebs.getBlockByExtId(i & 15, y & 15, i >> 4) == Blocks.wool) {
+                    n++;
+                }
+            }
+        }
+        return n;
+    }
+
+    /** Генератор-обёртка: тот же мир, декораторы стенда выбирают только её */
+    static final class Probe implements ICubicGenerator {
+
+        private final ICubicGenerator g;
+
+        Probe(ICubicGenerator g) {
+            this.g = g;
+        }
+
+        @Override
+        public void generateColumn(CubicColumnContext ctx) {
+            g.generateColumn(ctx);
+        }
+
+        @Override
+        public CubeHint hint(long seed, int cx, int cy, int cz) {
+            return g.hint(seed, cx, cy, cz);
+        }
+
+        @Override
+        public void generateCube(CubeContext ctx) {
+            g.generateCube(ctx);
+        }
+
+        @Override
+        public void generateCubes(CubeContext[] cubes) {
+            g.generateCubes(cubes);
+        }
+
+        @Override
+        public int terrainSegment() {
+            return g.terrainSegment();
+        }
+
+        @Override
+        public void decorate(CubeRegion region) {
+            g.decorate(region);
+        }
+    }
+
+    /** Метка на y = −5000 в середине окна, цвет от Random декоратора; пробует писать вне окна */
+    static final class DeepMarker implements ICubicDecorator {
+
+        static final AtomicInteger outside = new AtomicInteger();
+
+        @Override
+        public boolean appliesTo(int dimension, ICubicGenerator generator) {
+            return generator instanceof Probe;
+        }
+
+        @Override
+        public int minY() {
+            return DEEP_Y;
+        }
+
+        @Override
+        public int maxY() {
+            return DEEP_Y;
+        }
+
+        @Override
+        public void decorate(CubeRegion r) {
+            r.setBlock(
+                r.originX(),
+                DEEP_Y,
+                r.originZ(),
+                Blocks.wool,
+                r.random()
+                    .nextInt(16));
+            MARKED.add(DEEP_Y + ":" + r.cx() + ":" + r.cz());
+            if (r.setBlock(r.originX(), r.originY() + 40, r.originZ(), Blocks.wool, 0)) {
+                outside.incrementAndGet();
+            }
+        }
+    }
+
+    /** Метка на y = +5000 в пустом небе: окна без блоков, раньше всех по приоритету */
+    static final class SkyMarker implements ICubicDecorator {
+
+        @Override
+        public boolean appliesTo(int dimension, ICubicGenerator generator) {
+            return generator instanceof Probe;
+        }
+
+        @Override
+        public int minY() {
+            return SKY_Y;
+        }
+
+        @Override
+        public int maxY() {
+            return SKY_Y;
+        }
+
+        @Override
+        public int priority() {
+            return -1;
+        }
+
+        @Override
+        public boolean emptyWindows() {
+            return true;
+        }
+
+        @Override
+        public void decorate(CubeRegion r) {
+            r.setBlock(
+                r.originX(),
+                SKY_Y,
+                r.originZ(),
+                Blocks.wool,
+                r.random()
+                    .nextInt(16));
+            MARKED.add(SKY_Y + ":" + r.cx() + ":" + r.cz());
+        }
+    }
+
+    /** Бросает в каждом окне на −5000 раньше метки (id по алфавиту): метка всё равно ставится */
+    static final class Boom implements ICubicDecorator {
+
+        @Override
+        public boolean appliesTo(int dimension, ICubicGenerator generator) {
+            return generator instanceof Probe;
+        }
+
+        @Override
+        public int minY() {
+            return DEEP_Y;
+        }
+
+        @Override
+        public int maxY() {
+            return DEEP_Y;
+        }
+
+        @Override
+        public void decorate(CubeRegion r) {
+            throw new IllegalStateException("selftest: decorator failure");
+        }
+    }
+
+    /** Отказ по измерению: в 4264 не зовётся, иначе испортил бы хеши */
+    static final class Never implements ICubicDecorator {
+
+        @Override
+        public boolean appliesTo(int dimension, ICubicGenerator generator) {
+            return generator instanceof Probe && dimension != DIM;
+        }
+
+        @Override
+        public void decorate(CubeRegion r) {
+            r.setBlock(r.originX(), r.originY(), r.originZ(), Blocks.bedrock);
+        }
     }
 
     // ---- 2. цена ----

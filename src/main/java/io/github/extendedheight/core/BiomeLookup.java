@@ -13,10 +13,14 @@ public final class BiomeLookup {
 
     private BiomeLookup() {}
 
-    /** Интерфейс провайдера мира, иначе типа мира (только измерение 0), иначе null */
+    /** Регистрация по измерению, иначе интерфейс провайдера мира, иначе типа мира (только измерение 0), иначе null */
     public static IBiomeAtProvider providerOf(World world) {
         if (world == null) {
             return null;
+        }
+        IBiomeAtProvider byDim = DimProviders.biomeAt(world.provider.dimensionId);
+        if (byDim != null) {
+            return byDim;
         }
         if (world.provider instanceof IBiomeAtProvider) {
             return (IBiomeAtProvider) world.provider;

@@ -3,6 +3,7 @@ package io.github.extendedheight.mixins.early.client;
 import net.minecraft.world.ChunkCache;
 import net.minecraft.world.EnumSkyBlock;
 import net.minecraft.world.World;
+import net.minecraft.world.biome.BiomeGenBase;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
@@ -81,5 +82,41 @@ public abstract class MixinChunkCacheClient {
             }
         }
         return chunk.getSavedLightValue(type, x, y, z);
+    }
+
+    /** Яркость кубического мира — из снимка области рендерера; вне снимка — ванильный путь */
+    @Redirect(
+        method = "getLightBrightnessForSkyBlocks",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/world/ChunkCache;getSkyBlockTypeBrightness(Lnet/minecraft/world/EnumSkyBlock;III)I"),
+        require = 0)
+    private int eh$cubeLight(ChunkCache self, EnumSkyBlock type, int x, int y, int z) {
+        ICubeCache cache = (ICubeCache) this;
+        int i = cache.eh$snapIndex(x, y, z);
+        if (i < 0) {
+            return self.getSkyBlockTypeBrightness(type, x, y, z);
+        }
+        // Не снятое сразу (соседи, пустой куб) — ванильным путём один раз на точку
+        short[] light = cache.eh$snapLight();
+        int v = light[i];
+        if (v == 0) {
+            v = 0x100 | self.getSkyBlockTypeBrightness(EnumSkyBlock.Sky, x, y, z) << 4
+                | self.getSkyBlockTypeBrightness(EnumSkyBlock.Block, x, y, z);
+            light[i] = (short) v;
+        }
+        return type == EnumSkyBlock.Sky ? v >> 4 & 15 : v & 15;
+    }
+
+    /** Биом столбца кубического мира — из кэша области, без поиска колонки на каждый вызов */
+    @Redirect(
+        method = "getBiomeGenForCoords",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/world/World;getBiomeGenForCoords(II)Lnet/minecraft/world/biome/BiomeGenBase;"),
+        require = 0)
+    private BiomeGenBase eh$cubeBiome(World world, int x, int z) {
+        BiomeGenBase b = ((ICubeCache) this).eh$biomeAt(x, z);
+        return b != null ? b : world.getBiomeGenForCoords(x, z);
     }
 }

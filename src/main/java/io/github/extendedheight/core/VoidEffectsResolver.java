@@ -55,8 +55,12 @@ public final class VoidEffectsResolver {
                 .getTerrainType());
     }
 
-    /** Выбор провайдера мира, иначе типа мира (только измерение 0), иначе null */
+    /** Выбор регистрации по измерению, иначе провайдера мира, иначе типа мира (только измерение 0), иначе null */
     public static VoidEffects worldChoice(World world) {
+        IVoidEffectsProvider byDim = DimProviders.voidEffects(world.provider.dimensionId);
+        if (byDim != null) {
+            return byDim.getVoidEffects(world);
+        }
         if (world.provider instanceof IVoidEffectsProvider) {
             VoidEffects v = ((IVoidEffectsProvider) world.provider).getVoidEffects(world);
             if (v != null) {

@@ -157,7 +157,8 @@ public final class CubicSpawner {
                     continue;
                 }
                 if (entry == null) {
-                    entry = world.spawnRandomCreature(type, x, y, z);
+                    // Правила спавна по высоте (api/gen/HeightSpawns); без них — ванильный выбор
+                    entry = io.github.extendedheight.core.HeightSpawnIndex.pick(world, type, x, y, z);
                     if (entry == null) {
                         break;
                     }

@@ -14,6 +14,9 @@ import net.minecraft.world.NextTickListEntry;
 import net.minecraft.world.biome.BiomeGenBase;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
+import io.github.extendedheight.api.gen.HeightWeather;
+import io.github.extendedheight.core.BiomeLookup;
+
 /** C6: случайные тики, погода и ожидание запланированных тиков — только по загруженным кубам около игроков */
 public final class CubicTicks {
 
@@ -132,7 +135,8 @@ public final class CubicTicks {
             int r = next();
             int x = r & 15, z = r >> 8 & 15;
             int y = precipitationY(col, x, z, true);
-            if (y != Integer.MIN_VALUE && w.world.canLightningStrikeAt(x0 + x, y, z0 + z)) {
+            if (y != Integer.MIN_VALUE && w.world.canLightningStrikeAt(x0 + x, y, z0 + z)
+                && lightningAllowed(x0 + x, y, z0 + z)) {
                 w.world.addWeatherEffect(new EntityLightningBolt(w.world, x0 + x, y, z0 + z));
             }
         }
@@ -148,7 +152,15 @@ public final class CubicTicks {
         }
         columnsWeather++;
         int bx = x0 + x, bz = z0 + z;
-        BiomeGenBase biome = col.chunk.getBiomeGenForWorldCoords(x, z, w.world.provider.worldChunkMgr);
+        // Биом точки осадков (IBiomeAtProvider): то же правило, что у HeightWeather.at и ванильной погоды
+        BiomeGenBase biome = BiomeLookup.at(w.world, bx, y, bz);
+        if (HeightWeather.providerOf(w.world) != null) {
+            HeightWeather.Precipitation kind = HeightWeather.provided(w.world, bx, y, bz, biome);
+            if (kind != null) {
+                providedWeather(kind, raining, bx, y, bz);
+                return;
+            }
+        }
         if (canFreeze(biome, bx, y - 1, bz)) {
             w.world.setBlock(bx, y - 1, bz, Blocks.ice);
         }
@@ -159,6 +171,52 @@ public final class CubicTicks {
             w.world.getBlock(bx, y - 1, bz)
                 .fillWithRain(w.world, bx, y - 1, bz);
         }
+    }
+
+    /** Молния: провайдер погоды по высоте не против (только RAIN или ваниль) */
+    private boolean lightningAllowed(int x, int y, int z) {
+        if (HeightWeather.providerOf(w.world) == null) {
+            return true;
+        }
+        HeightWeather.Precipitation kind = HeightWeather.provided(w.world, x, y, z, BiomeLookup.at(w.world, x, y, z));
+        return kind == null || kind == HeightWeather.Precipitation.RAIN;
+    }
+
+    /** Погода клетки по ответу провайдера: снег и лёд, дождь в котлы или ничего */
+    private void providedWeather(HeightWeather.Precipitation kind, boolean raining, int x, int y, int z) {
+        if (kind == HeightWeather.Precipitation.SNOW) {
+            if (freezableWater(x, y - 1, z)) {
+                w.world.setBlock(x, y - 1, z, Blocks.ice);
+            }
+            if (raining && w.world.getSavedLightValue(EnumSkyBlock.Block, x, y, z) < 10
+                && w.world.getBlock(x, y, z)
+                    .getMaterial() == Material.air
+                && Blocks.snow_layer.canPlaceBlockAt(w.world, x, y, z)) {
+                w.world.setBlock(x, y, z, Blocks.snow_layer);
+            }
+        } else if (kind == HeightWeather.Precipitation.RAIN && raining) {
+            w.world.getBlock(x, y - 1, z)
+                .fillWithRain(w.world, x, y - 1, z);
+        }
+    }
+
+    /** Стоячая вода у края, без проверки температуры: провайдер сказал «снег» */
+    private boolean freezableWater(int x, int y, int z) {
+        if (w.world.getSavedLightValue(EnumSkyBlock.Block, x, y, z) >= 10) {
+            return false;
+        }
+        Block b = w.world.getBlock(x, y, z);
+        if (b != Blocks.water && b != Blocks.flowing_water || w.world.getBlockMetadata(x, y, z) != 0) {
+            return false;
+        }
+        return w.world.getBlock(x - 1, y, z)
+            .getMaterial() != Material.water
+            || w.world.getBlock(x + 1, y, z)
+                .getMaterial() != Material.water
+            || w.world.getBlock(x, y, z - 1)
+                .getMaterial() != Material.water
+            || w.world.getBlock(x, y, z + 1)
+                .getMaterial() != Material.water;
     }
 
     /** Ванильное canBlockFreezeBody (вода у края), без окна 0…255 */

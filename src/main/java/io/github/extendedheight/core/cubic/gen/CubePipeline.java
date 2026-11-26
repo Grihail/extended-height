@@ -99,6 +99,8 @@ public final class CubePipeline {
     final boolean sky;
     /** Верх неба колонок мира; null — только по подсказкам */
     final SkyView skyView;
+    /** Декораторы чужих модов по порядку; пусто — мир как без них */
+    final CubeDecorators.Entry[] decorators;
     /** Область света потока */
     private static final ThreadLocal<CubeLight.Region> REGION = ThreadLocal.withInitial(CubeLight.Region::new);
     private Graph graph;
@@ -126,17 +128,25 @@ public final class CubePipeline {
         verifyMismatches = new AtomicLong();
     /** C4: задачи света и снимки блоков для света */
     public final AtomicLong lightJobs = new AtomicLong(), lightNanos = new AtomicLong(), snapNanos = new AtomicLong();
+    /** Вызовы декораторов чужих модов и их исключения */
+    public final AtomicLong decoCalls = new AtomicLong(), decoErrors = new AtomicLong();
 
     public CubePipeline(long seed, ICubicGenerator gen, int segment) {
         this(seed, gen, segment, true, null);
     }
 
     public CubePipeline(long seed, ICubicGenerator gen, int segment, boolean sky, SkyView skyView) {
+        this(seed, gen, segment, sky, skyView, CubeDecorators.NONE);
+    }
+
+    public CubePipeline(long seed, ICubicGenerator gen, int segment, boolean sky, SkyView skyView,
+        CubeDecorators.Entry[] decorators) {
         this.seed = seed;
         this.gen = gen;
         this.segment = Math.max(1, segment);
         this.sky = sky;
         this.skyView = skyView;
+        this.decorators = decorators.clone();
         this.graph = new Graph();
     }
 
@@ -205,7 +215,7 @@ public final class CubePipeline {
 
     /** Весь рельеф, от которого зависит куб (±4 по горизонтали, ±2 по вертикали), пуст: куб пуст без графа */
     boolean trivialEmpty(int cx, int cy, int cz) {
-        if (!isAir(cx, cy, cz)) {
+        if (!isAir(cx, cy, cz) || emptyWindowsNear(cy)) {
             return false;
         }
         for (int dy = -REACH_V; dy <= REACH_V; dy++) {
@@ -218,6 +228,30 @@ public final class CubePipeline {
             }
         }
         return true;
+    }
+
+    /** Декоратор пустых окон достаёт до куба: окна wy = cy − 2 … cy + 1 (один шаг по y в порядке классов) */
+    private boolean emptyWindowsNear(int cy) {
+        for (CubeDecorators.Entry e : decorators) {
+            if (e.emptyWindows) {
+                for (int wy = cy - REACH_V; wy <= cy + 1; wy++) {
+                    if (e.covers(wy)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Окно без блоков зовёт декоратор пустых окон */
+    private boolean emptyWindowsAt(int wy) {
+        for (CubeDecorators.Entry e : decorators) {
+            if (e.emptyWindows && e.covers(wy)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // ---- главный поток ----
@@ -461,7 +495,13 @@ public final class CubePipeline {
             graph.consumed.size(),
             graph.released.size(),
             graph.c.size(),
-            graph.inputs.size());
+            graph.inputs.size())
+            + (decorators.length == 0 ? ""
+                : " decorators=" + decorators.length
+                    + " deco_calls="
+                    + decoCalls.get()
+                    + " deco_errors="
+                    + decoErrors.get());
     }
 
     private static double per(AtomicLong nanos, long n) {
@@ -1083,14 +1123,21 @@ public final class CubePipeline {
                 }
                 any |= !cubes[i].isEmpty();
             }
-            if (!any) {
+            if (!any && !emptyWindowsAt(wy)) {
                 windowSkipped.incrementAndGet();
                 return;
             }
             TerrainPool.stressPoint();
             long t0 = System.nanoTime();
             Region r = new Region(wx, wy, wz, cubes);
-            gen.decorate(r);
+            if (any) {
+                gen.decorate(r);
+            }
+            for (CubeDecorators.Entry e : decorators) {
+                if ((any || e.emptyWindows) && e.covers(wy)) {
+                    decorateWith(e, r);
+                }
+            }
             for (Ready c : cubes) {
                 if (c.writer != null) {
                     c.writer.finish();
@@ -1099,6 +1146,18 @@ public final class CubePipeline {
             }
             windowNanos.addAndGet(System.nanoTime() - t0);
             windowJobs.incrementAndGet();
+        }
+
+        /** Декоратор чужого мода: свой Random окна; исключение — счётчик и журнал, окно идёт дальше */
+        private void decorateWith(CubeDecorators.Entry e, Region r) {
+            r.useSalt(e.salt);
+            decoCalls.incrementAndGet();
+            try {
+                e.decorator.decorate(r);
+            } catch (RuntimeException | LinkageError t) {
+                decoErrors.incrementAndGet();
+                CubeDecorators.failed(e, t);
+            }
         }
     }
 
@@ -1112,6 +1171,8 @@ public final class CubePipeline {
         private final Block[] blocks = BlockTables.blocksById();
         private final byte[][] biomes = new byte[4][];
         private Random random;
+        /** Добавка к сиду Random: 0 — генератор мира, иначе от id декоратора */
+        private long salt;
 
         Region(int wx, int wy, int wz, Ready[] cubes) {
             this.wx = wx;
@@ -1143,10 +1204,16 @@ public final class CubePipeline {
             return wz;
         }
 
+        /** Следующий random() — от этой добавки к сиду */
+        void useSalt(long s) {
+            salt = s;
+            random = null;
+        }
+
         @Override
         public Random random() {
             if (random == null) {
-                long h = seed ^ wx * 341873128712L ^ wy * 0x632BE59BD9B4E019L ^ wz * 132897987541L;
+                long h = seed ^ salt ^ wx * 341873128712L ^ wy * 0x632BE59BD9B4E019L ^ wz * 132897987541L;
                 // splitmix64: соседние окна получают несвязанные сиды
                 h = (h ^ h >>> 30) * 0xBF58476D1CE4E5B9L;
                 h = (h ^ h >>> 27) * 0x94D049BB133111EBL;

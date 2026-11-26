@@ -43,6 +43,7 @@ import io.github.extendedheight.api.gen.ICubicGenerator;
 import io.github.extendedheight.core.EhConfig;
 import io.github.extendedheight.core.ICubicChunk;
 import io.github.extendedheight.core.RangeResolver;
+import io.github.extendedheight.core.cubic.gen.CubeDecorators;
 import io.github.extendedheight.core.cubic.gen.CubePipeline;
 import io.github.extendedheight.core.cubic.io.CubicStorage;
 import io.github.extendedheight.core.gen.GenBudget;
@@ -492,9 +493,20 @@ public final class CubicWorld {
     /** Конвейер генерации измерения; null — генератора нет (кубы пустые) */
     public CubePipeline pipeline() {
         if (pipeline == null && generator() != null) {
-            pipeline = new CubePipeline(world.getSeed(), generator, CubePipeline.segmentFor(generator), hasSky, light);
+            pipeline = newPipeline(CubePipeline.segmentFor(generator));
         }
         return pipeline;
+    }
+
+    /** Конвейер с декораторами чужих модов этого мира */
+    private CubePipeline newPipeline(int segment) {
+        return new CubePipeline(
+            world.getSeed(),
+            generator,
+            segment,
+            hasSky,
+            light,
+            CubeDecorators.resolve(world.provider.dimensionId, generator));
     }
 
     /** Конвейер, если уже создан (без создания) */
@@ -507,7 +519,7 @@ public final class CubicWorld {
         if (pipeline != null) {
             pipeline.cancel();
         }
-        pipeline = generator() == null ? null : new CubePipeline(world.getSeed(), generator, segment, hasSky, light);
+        pipeline = generator() == null ? null : newPipeline(segment);
     }
 
     /** Запасной путь: куб нужен сейчас (сущность, явный запрос) — ждём конвейер в главном потоке */
@@ -634,7 +646,7 @@ public final class CubicWorld {
                     t.getInteger("p"));
             }
         }
-        MinecraftForge.EVENT_BUS.post(new CubeEvent.Load(world, col.cx, cube.cy, col.cz));
+        MinecraftForge.EVENT_BUS.post(new CubeEvent.Load(world, col.cx, cube.cy, col.cz, !fromDisk));
     }
 
     /** Как AnvilChunkLoader.loadEntities: сущности и всадники, затем вход в мир */

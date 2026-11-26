@@ -905,6 +905,8 @@ public final class FlightBench {
             }
         }
         // Меню паузы (окно без фокуса) останавливает встроенный сервер: стенд его закрывает
+        // Настройки из options.txt после входа возвращают паузу без фокуса: держим её выключенной
+        mc.gameSettings.pauseOnLostFocus = false;
         if ((state == State.WAIT_WORLD || state == State.WARM || state == State.MOVE)
             && mc.currentScreen instanceof net.minecraft.client.gui.GuiIngameMenu) {
             mc.displayGuiScreen(null);

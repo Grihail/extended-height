@@ -89,7 +89,7 @@ public final class ExtendedChunkPrimer {
 
     /**
      * Писатель прямо в секцию sy (y >> 4) этого праймера; один объект на секцию.
-     * <b>Экспериментальное API</b> (G4, версия API 1.1.0). Можно смешивать с setBlock.
+     * <b>Экспериментальное API</b> (G4, API 1.1). Можно смешивать с setBlock.
      */
     public SectionWriter section(int sy) {
         int index = sy - range.minSection();
@@ -121,7 +121,7 @@ public final class ExtendedChunkPrimer {
 
     /**
      * Готовит секции и первичный небесный свет без World: можно звать в рабочем потоке. После него запись запрещена,
-     * toChunk только копирует готовое. <b>Экспериментальное API</b> (G5, версия API 1.1.0).
+     * toChunk только копирует готовое. <b>Экспериментальное API</b> (G5, API 1.1).
      */
     public void prepare() {
         check();
