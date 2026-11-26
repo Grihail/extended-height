@@ -48,6 +48,8 @@ public final class EhConfig {
 
     /** G2: генерация впереди игроков в свободное время тика; только расширенные измерения (решение В8) */
     public static volatile boolean pregenAhead = true;
+    /** Новые чанки, которых ждёт игрок, — из пула потоков по готовности (PlayerChunkQueue) */
+    public static volatile boolean asyncPlayerChunks = true;
     /** G2: кольцо чанков за дальностью прорисовки, которое готовится заранее */
     public static volatile int pregenRadius = 3;
     /** G2: упреждение по скорости игрока, секунд */
@@ -219,6 +221,13 @@ public final class EhConfig {
             true,
             "Generate chunks ahead of moving players in the spare time of server ticks, so that walking or flying into "
                 + "new terrain does not stall the tick. Turns itself off when Hodgepodge throttleChunkGeneration is on.");
+        asyncPlayerChunks = c.getBoolean(
+            "asyncPlayerChunks",
+            CATEGORY_GENERATION,
+            true,
+            "New chunks a player waits for (joining, moving) in a world with a parallel terrain generator are made in its "
+                + "worker threads and sent as they are ready, nearest first, as in 26.3, instead of stopping the server "
+                + "until every chunk in view is made. The world is the same.");
         pregenRadius = c.getInt(
             "pregenRadius",
             CATEGORY_GENERATION,
