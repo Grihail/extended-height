@@ -278,6 +278,18 @@ public final class TerrainPool {
     }
 
     /** Колонка понадобится скоро: поставить в пул, если он включён и колонки ещё нет */
+    /** В кэше пула есть место ещё для одной колонки (поставить её, никого не вытесняя) */
+    static boolean hasRoom() {
+        return CACHED.get() < EhConfig.terrainCacheColumns;
+    }
+
+    /** Колонка в пуле: 0 — нет (не ставилась или вытеснена), 1 — ещё считается, 2 — готова. Главный поток */
+    static int state(World world, int cx, int cz) {
+        ConcurrentHashMap<Long, Future<ExtendedChunkPrimer>> m = CACHE.get(world.provider.dimensionId);
+        Future<ExtendedChunkPrimer> f = m == null ? null : m.get(key(cx, cz));
+        return f == null ? 0 : f.isDone() ? 2 : 1;
+    }
+
     public static void prefetch(World world, IParallelTerrain terrain, int cx, int cz) {
         if (terrain instanceof IParallelDecorator) {
             DecoratePipeline.prefetch(world, (IParallelDecorator) terrain, cx, cz);
@@ -359,6 +371,13 @@ public final class TerrainPool {
         Future<ExtendedChunkPrimer> f = m == null ? null : m.remove(key(cx, cz));
         if (f != null) {
             CACHED.decrementAndGet();
+            boolean done = f.isDone();
+            // Ещё никто не начал её считать: главный поток не ждёт её в хвосте очереди, а считает сам
+            if (!done && f.cancel(false)) {
+                f = null;
+            }
+        }
+        if (f != null) {
             boolean done = f.isDone();
             long t0 = System.nanoTime();
             try {
