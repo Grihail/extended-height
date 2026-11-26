@@ -42,8 +42,6 @@
     "early.MixinChunkEntities",
     "early.MixinChunkLight",
     "early.MixinChunkProviderServerLayout",
-    "early.MixinChunkProviderServerPlayerChunks",
-    "early.MixinChunkIOExecutorDrop",
     "early.MixinDragonEggY",
     "early.MixinEntityVoid",
     "early.MixinFallingBlockEntity",

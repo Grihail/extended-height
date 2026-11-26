@@ -84,7 +84,6 @@ public class ExtendedHeightMod {
         VanillaS21Injector.registerIfEnabled();
         if (!MixinPlugin.mixinsDisabled()) {
             PregenScheduler.serverStarting();
-            io.github.extendedheight.core.gen.PlayerChunkQueue.serverStarting();
         }
         // В клиентской фазе это встроенный сервер тестового мира: тест ведёт клиентская часть
         if (SelfTest.isActive() && !SelfTest.isClientPhase()) {
@@ -95,7 +94,6 @@ public class ExtendedHeightMod {
     @Mod.EventHandler
     public void serverStopped(FMLServerStoppedEvent event) {
         PregenScheduler.serverStopped();
-        io.github.extendedheight.core.gen.PlayerChunkQueue.serverStopped();
     }
 
     /** Рукопожатие FML (5.13): серверу с модом нужен клиент той же версии; клиент с модом заходит и на ванильные */

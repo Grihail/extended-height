@@ -278,13 +278,6 @@ public final class TerrainPool {
     }
 
     /** Колонка понадобится скоро: поставить в пул, если он включён и колонки ещё нет */
-    /** Колонка в пуле: 0 — нет (не ставилась или вытеснена), 1 — ещё считается, 2 — готова. Главный поток */
-    static int state(World world, int cx, int cz) {
-        ConcurrentHashMap<Long, Future<ExtendedChunkPrimer>> m = CACHE.get(world.provider.dimensionId);
-        Future<ExtendedChunkPrimer> f = m == null ? null : m.get(key(cx, cz));
-        return f == null ? 0 : f.isDone() ? 2 : 1;
-    }
-
     public static void prefetch(World world, IParallelTerrain terrain, int cx, int cz) {
         if (terrain instanceof IParallelDecorator) {
             DecoratePipeline.prefetch(world, (IParallelDecorator) terrain, cx, cz);
