@@ -3,7 +3,10 @@ package io.github.extendedheight.mixins.early;
 import net.minecraft.block.Block;
 import net.minecraft.block.material.Material;
 import net.minecraft.world.World;
+import net.minecraft.world.WorldServer;
 import net.minecraft.world.chunk.Chunk;
+import net.minecraft.world.chunk.EmptyChunk;
+import net.minecraft.world.chunk.IChunkProvider;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
 import org.spongepowered.asm.mixin.Final;
@@ -16,6 +19,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.api.gen.IParallelTerrain;
+import io.github.extendedheight.core.ClientLightBudget;
 import io.github.extendedheight.core.ICubicChunk;
 import io.github.extendedheight.core.IExtendedHeightChunk;
 import io.github.extendedheight.core.gen.BatchedLight;
@@ -228,6 +233,22 @@ public abstract class MixinChunkLight {
 
     // ---- func_150811_f (заселение света столбца) ----
 
+    /** Весь столбец в первом свете: генератор мира просит, и свет собирается пакетом (иначе — по-ванильному) */
+    @Unique
+    private boolean eh$lightsWholeColumn() {
+        return BatchedLight.active(worldObj) && eh$generatorLightsWholeColumn();
+    }
+
+    /** IParallelTerrain.lightsWholeColumn генератора мира */
+    @Unique
+    private boolean eh$generatorLightsWholeColumn() {
+        if (!(worldObj instanceof WorldServer)) {
+            return false;
+        }
+        IChunkProvider provider = ((WorldServer) worldObj).theChunkProviderServer.currentChunkProvider;
+        return provider instanceof IParallelTerrain && ((IParallelTerrain) provider).lightsWholeColumn();
+    }
+
     @Inject(method = "func_150811_f", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void eh$populateColumnLight(int x, int z, CallbackInfoReturnable<Boolean> cir) {
         if (eh$isCubicColumn()) {
@@ -242,12 +263,17 @@ public abstract class MixinChunkLight {
         int top = getTopFilledSegment();
         boolean foundOpaque = false;
         boolean belowSeaLevelSolid = false;
+        // Генератор просит весь столбец (IParallelTerrain.lightsWholeColumn): промежутки и светящиеся блоки до дна
+        boolean whole = eh$lightsWholeColumn();
         int y;
         // Как в ванили: выше 63 пересвечиваются все переходы, ниже скан до первого непрозрачного; дно 0 -> minY
         for (y = top + 16 - 1; y > 63 || y > minY && !belowSeaLevelSolid; --y) {
             int opacity = func_150808_b(x, y, z);
-            if (opacity == 255 && y < 63) {
+            if (opacity == 255 && y < 63 && !whole) {
                 belowSeaLevelSolid = true;
+            }
+            if (whole && getBlock(x, y, z).getLightValue() > 0) {
+                BatchedLight.add(worldObj, xPosition * 16 + x, y, zPosition * 16 + z);
             }
             if (!foundOpaque && opacity > 0) {
                 foundOpaque = true;
@@ -286,7 +312,9 @@ public abstract class MixinChunkLight {
             ci.cancel();
             return;
         }
-        if (!BatchedLight.enabled()) {
+        // Весь столбец светится только пакетом (по-ванильному каждый промежуток — свой BFS): такой генератор
+        // включает пакет для своих чанков сам
+        if (!BatchedLight.enabled() && !eh$generatorLightsWholeColumn()) {
             return;
         }
         ci.cancel();
@@ -332,9 +360,30 @@ public abstract class MixinChunkLight {
 
     // ---- enqueueRelightChecks ----
 
+    /** Пересчёт промежутков на клиенте — в бюджете света клиента ({@link ClientLightBudget}) */
+    @Inject(method = "recheckGaps", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    private void eh$recheckGapsBudget(boolean remote, CallbackInfo ci) {
+        if (worldObj.isRemote) {
+            if (!ClientLightBudget.allowed(worldObj)) {
+                ci.cancel(); // столбцы остаются помеченными: пересчитаются в следующих тиках
+                return;
+            }
+            ClientLightBudget.begin();
+        }
+    }
+
+    @Inject(method = "recheckGaps", at = @At("RETURN"), require = 1)
+    private void eh$recheckGapsSpent(boolean remote, CallbackInfo ci) {
+        if (worldObj.isRemote) {
+            ClientLightBudget.end();
+        }
+    }
+
     @Inject(method = "enqueueRelightChecks", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void eh$enqueueRelightChecks(CallbackInfo ci) {
-        if (eh$isCubicColumn()) {
+        // Заглушка провайдера (клиентский blankChunk на 0, 0 для всех незагруженных): проверять в ней нечего, а
+        // ванильный код светит по её проверкам настоящие блоки у 0, 0
+        if (eh$isCubicColumn() || (Object) this instanceof EmptyChunk) {
             ci.cancel();
             return;
         }
@@ -345,8 +394,30 @@ public abstract class MixinChunkLight {
         ci.cancel();
         int sections = storageArrays.length;
         int total = sections * 256;
+        boolean client = worldObj.isRemote;
+        if (client && !ClientLightBudget.allowed(worldObj)) {
+            return; // проверки, на которые не хватило времени, — в следующих тиках (счётчик не сдвинут)
+        }
+        if (client) {
+            ClientLightBudget.begin();
+        }
+        try {
+            eh$relightChecks(range, total, client);
+        } finally {
+            if (client) {
+                ClientLightBudget.end();
+            }
+        }
+    }
+
+    @Unique
+    private void eh$relightChecks(HeightRange range, int total, boolean client) {
+        int sections = storageArrays.length;
         for (int i = 0; i < 8; ++i) {
             if (queuedLightChecks >= total) {
+                return;
+            }
+            if (client && i > 0 && !ClientLightBudget.allowed(worldObj)) {
                 return;
             }
             // Ванильный порядок: индекс секции быстрее всего, затем x, затем z

@@ -67,6 +67,12 @@ public final class BatchedLight {
         }
     }
 
+    /** Собирается ли пакет света этого мира в текущем потоке */
+    public static boolean active(World world) {
+        BatchedLight cur = CURRENT.get();
+        return cur != null && cur.world == world;
+    }
+
     /** Светящийся блок из второго цикла func_150811_f; false — пакет не собирается, звать ванильный пересчёт */
     public static boolean add(World world, int x, int y, int z) {
         BatchedLight cur = CURRENT.get();

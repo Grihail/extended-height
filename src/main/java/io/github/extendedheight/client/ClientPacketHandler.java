@@ -5,6 +5,7 @@ import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.network.INetHandler;
 import net.minecraft.world.WorldProviderSurface;
 import net.minecraft.world.chunk.Chunk;
+import net.minecraft.world.chunk.EmptyChunk;
 
 import io.github.extendedheight.ExtendedHeightMod;
 import io.github.extendedheight.api.ExtendedHeight;
@@ -60,6 +61,10 @@ public final class ClientPacketHandler {
             world.doPreChunk(p.x, p.z, true);
         }
         Chunk chunk = world.getChunkFromChunkCoords(p.x, p.z);
+        if (chunk instanceof EmptyChunk) {
+            // Неполный пакет для чанка, которого у клиента нет: ваниль писала бы его в общую заглушку
+            return;
+        }
         ClientChunkFill.fill(chunk, p.data, 0, p.mask, p.addMask, p.full, range);
         world.markBlockRangeForRenderUpdate(
             p.x << 4,
