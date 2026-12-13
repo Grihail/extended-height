@@ -145,6 +145,68 @@ final class LightTests {
 
         heightMaps();
         writeExpected(all);
+        voidShaft();
+    }
+
+    /** Шахта сквозь плиту над пустотой (суперплоский мир с диапазоном вниз): закрыть и открыть без рывка */
+    private void voidShaft() {
+        int c = 200, half = 32, plate = 0;
+        loadChunks((c - half - 16) >> 4, (c - half - 16) >> 4, (c + half + 16) >> 4, (c + half + 16) >> 4);
+        long t0 = System.nanoTime();
+        // Секция плиты заранее: первый блок в пустой секции идёт ванильным generateSkylightMap без соседей
+        for (int cx = (c - half) >> 4; cx <= (c + half - 1) >> 4; cx++)
+            for (int cz = (c - half) >> 4; cz <= (c + half - 1) >> 4; cz++) {
+                world.setBlock(cx << 4, plate, cz << 4, Blocks.stone, 0, 3);
+                world.setBlock(cx << 4, plate, cz << 4, Blocks.air, 0, 3);
+            }
+        for (int x = c - half; x < c + half; x++) for (int z = c - half; z < c + half; z++) {
+            if (x != c || z != c) world.setBlock(x, plate, z, Blocks.stone, 0, 3);
+        }
+        t.info("void shaft: plate of " + (4 * half * half - 1) + " blocks over the void built in " + ms(t0) + " ms");
+        // Свет шахты гаснет за 15 блоков, свет от края плиты (32) сюда не доходит
+        List<int[]> cells = new ArrayList<>();
+        for (int x = c - 15; x <= c + 15; x++) for (int z = c - 15; z <= c + 15; z++) {
+            for (int y = range.minY; y <= plate; y++) cells.add(new int[] { x, y, z });
+        }
+        compareCells("void shaft, open after building the plate", cells);
+        long t1 = System.nanoTime();
+        world.setBlock(c, plate, c, Blocks.stone, 0, 3);
+        long closed = ms(t1);
+        compareCells("void shaft, closed", cells);
+        long t2 = System.nanoTime();
+        world.setBlock(c, plate, c, Blocks.air, 0, 3);
+        long opened = ms(t2);
+        compareCells("void shaft, opened again", cells);
+        t.info(
+            "void shaft " + (plate - range.minY) + " deep: closing took " + closed + " ms, opening " + opened + " ms");
+        // До пакетного пересвета столбца было около 600 мс на каждое
+        t.check(
+            "void shaft: closing and opening each under 150 ms",
+            closed < 150 && opened < 150,
+            closed + " / " + opened);
+    }
+
+    private static long ms(long since) {
+        return (System.nanoTime() - since) / 1_000_000L;
+    }
+
+    /** Небесный свет клеток равен эталону BFS (клетки вне списка не светят) */
+    private void compareCells(String when, List<int[]> cells) {
+        Map<Long, Integer> ref = LightReference.compute(cells, adapter(), true);
+        int bad = 0;
+        String first = null;
+        for (int[] c : cells) {
+            int expected = ref.get(LightReference.key(c[0], c[1], c[2]));
+            int actual = game(c, true);
+            if (actual != expected) {
+                if (first == null) first = c[0] + "," + c[1] + "," + c[2] + " game=" + actual + " ref=" + expected;
+                bad++;
+            }
+        }
+        t.check(
+            when + ": sky light equals the BFS reference (" + cells.size() + " cells)",
+            bad == 0,
+            bad + " differ, first " + first);
     }
 
     // ---- фаза verify ----

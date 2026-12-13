@@ -4,7 +4,7 @@
 добавить свой рельеф, руды и растения, постройки, мобов и погоду по высоте, узнать поверхность или держать часть
 мира загруженной. Знать устройство мода не нужно: здесь всё, что видно снаружи, и что из этого правда работает.
 
-Руководство описывает мод **1.1.0** (API 1.1). Подробнее о генераторе фиксированного мира —
+Руководство описывает мод **1.1.1** (API 1.1). Подробнее о генераторе фиксированного мира —
 [generator-guide.md](generator-guide.md). Всё,
 что помечено **экспериментальным**, может измениться в следующей минорной версии (раздел 12).
 
@@ -86,8 +86,8 @@ repositories { mavenLocal() }
 
 // dependencies.gradle
 dependencies {
-    compileOnly("io.github.extendedheight:extendedheight:1.1.0:api")            // компиляция только против API
-    devOnlyNonPublishable("io.github.extendedheight:extendedheight:1.1.0:dev")  // библиотека с миксинами в runClient/runServer
+    compileOnly("io.github.extendedheight:extendedheight:1.1.1:api")            // компиляция только против API
+    devOnlyNonPublishable("io.github.extendedheight:extendedheight:1.1.1:dev")  // библиотека с миксинами в runClient/runServer
 }
 ```
 
@@ -693,8 +693,8 @@ public void onCubeLoad(CubeEvent.Load e) {
 
 ## 12. Версии и стабильность API
 
-- **Версия мода** — `MAJOR.MINOR.PATCH`, сейчас **1.1.0** (`modVersion` в `gradle.properties`; jar
-  `extendedheight-1.1.0.jar`).
+- **Версия мода** — `MAJOR.MINOR.PATCH`, сейчас **1.1.1** (`modVersion` в `gradle.properties`; jar
+  `extendedheight-1.1.1.jar`).
 - **Версия API** — `MAJOR.MINOR`, сейчас **1.1**: `ExtendedHeight.API_VERSION` и FML-аннотация
   `@API(owner = "extendedheight", provides = "ExtendedHeightAPI", apiVersion = "1.1")` на пакетах `api` и `api.gen`.
   Пакет `api.gen` впервые выходит в 1.1 (мод 1.1.0).

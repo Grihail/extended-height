@@ -21,6 +21,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import io.github.extendedheight.api.HeightRange;
 import io.github.extendedheight.api.gen.IParallelTerrain;
 import io.github.extendedheight.core.ClientLightBudget;
+import io.github.extendedheight.core.ColumnSkyRelight;
 import io.github.extendedheight.core.ICubicChunk;
 import io.github.extendedheight.core.IExtendedHeightChunk;
 import io.github.extendedheight.core.gen.BatchedLight;
@@ -60,9 +61,6 @@ public abstract class MixinChunkLight {
 
     @Shadow
     public abstract Block getBlock(int x, int y, int z);
-
-    @Shadow
-    private void updateSkylightNeighborHeight(int x, int z, int fromY, int toY) {}
 
     @Shadow
     public boolean isLightPopulated;
@@ -172,61 +170,23 @@ public abstract class MixinChunkLight {
             return;
         }
 
-        worldObj.markBlocksDirtyVertical(x + xPosition * 16, z + zPosition * 16, newHeight, oldHeight);
-        heightMap[z << 4 | x] = newHeight;
         int worldX = xPosition * 16 + x;
         int worldZ = zPosition * 16 + z;
-
-        if (!worldObj.provider.hasNoSky) {
-            if (newHeight < oldHeight) {
-                for (int yy = newHeight; yy < oldHeight; ++yy) {
-                    ExtendedBlockStorage ebs = eh$section(range, yy);
-                    if (ebs != null) {
-                        ebs.setExtSkylightValue(x, yy & 15, z, 15);
-                        worldObj.func_147479_m((xPosition << 4) + x, yy, (zPosition << 4) + z);
-                    }
-                }
-            } else {
-                for (int yy = oldHeight; yy < newHeight; ++yy) {
-                    ExtendedBlockStorage ebs = eh$section(range, yy);
-                    if (ebs != null) {
-                        ebs.setExtSkylightValue(x, yy & 15, z, 0);
-                        worldObj.func_147479_m((xPosition << 4) + x, yy, (zPosition << 4) + z);
-                    }
-                }
-            }
-
-            int light = 15;
-            int yy = newHeight;
-            while (yy > minY && light > 0) {
-                --yy;
-                int opacity = func_150808_b(x, yy, z);
-                if (opacity == 0) {
-                    opacity = 1;
-                }
-                light -= opacity;
-                if (light < 0) {
-                    light = 0;
-                }
-                ExtendedBlockStorage ebs = eh$section(range, yy);
-                if (ebs != null) {
-                    ebs.setExtSkylightValue(x, yy & 15, z, light);
-                }
-            }
-        }
-
-        int height = heightMap[z << 4 | x];
-        int from = Math.min(oldHeight, height);
-        int to = Math.max(oldHeight, height);
-        if (height < heightMapMinimum) {
-            heightMapMinimum = height;
+        // Ванильный markBlocksDirtyVertical ещё светит каждую клетку столбца по старой карте высот: только перерисовка
+        worldObj.markBlockRangeForRenderUpdate(
+            worldX,
+            Math.min(newHeight, oldHeight),
+            worldZ,
+            worldX,
+            Math.max(newHeight, oldHeight),
+            worldZ);
+        heightMap[z << 4 | x] = newHeight;
+        if (newHeight < heightMapMinimum) {
+            heightMapMinimum = newHeight;
         }
         if (!worldObj.provider.hasNoSky) {
-            updateSkylightNeighborHeight(worldX - 1, worldZ, from, to);
-            updateSkylightNeighborHeight(worldX + 1, worldZ, from, to);
-            updateSkylightNeighborHeight(worldX, worldZ - 1, from, to);
-            updateSkylightNeighborHeight(worldX, worldZ + 1, from, to);
-            updateSkylightNeighborHeight(worldX, worldZ, from, to);
+            // Ваниль: 5 столбцов × (старая - новая высота) updateLightByType; над пустотой в 256 блоков — 0,6 с
+            ColumnSkyRelight.relight(worldObj, range, (Chunk) (Object) this, worldX, worldZ, oldHeight, newHeight);
         }
         isModified = true;
     }
