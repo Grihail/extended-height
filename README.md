@@ -8,7 +8,7 @@
 Default_1_1): новые миры получают y −256…511, это можно изменить или вернуть ванильные 0…255 в конфиге (раздел
 `world`, см. «Конфиг»). Уже существующие миры сохраняют свою высоту.
 
-> **Версия 1.1.2.** Готовы: хранение, World API, сохранение, свет, сеть и рендер (3a), сущности и спавн ниже 0,
+> **Версия 1.1.3.** Готовы: хранение, World API, сохранение, свет, сеть и рендер (3a), сущности и спавн ниже 0,
 > API для генераторов (`ExtendedChunkPrimer`, `IBiomeAtProvider`, `IVoidEffectsProvider`). Не готовы: часть 3b (свет
 > клиента против сервера, горизонт, погода и облака у границ, худший случай S26, замеры), совместимость с OptiFine и
 > другими модами (веха 5).
@@ -16,7 +16,7 @@ Default_1_1): новые миры получают y −256…511, это мож
 ## Подключение
 
 Пока артефакт не опубликован в общем репозитории, его ставят в mavenLocal: `gradlew publishToMavenLocal` в этом
-проекте (координаты `io.github.extendedheight:extendedheight:1.1.2`, классификаторы `api`, `dev`, `sources` и
+проекте (координаты `io.github.extendedheight:extendedheight:1.1.3`, классификаторы `api`, `dev`, `sources` и
 основной обфусцированный jar). В своём моде (шаблон GTNH ExampleMod / RFG):
 
 ```groovy
@@ -25,13 +25,13 @@ repositories { mavenLocal() }
 
 // dependencies.gradle
 dependencies {
-    compileOnly("io.github.extendedheight:extendedheight:1.1.2:api")            // компиляция только против API
-    devOnlyNonPublishable("io.github.extendedheight:extendedheight:1.1.2:dev")  // библиотека с миксинами в runClient/runServer
+    compileOnly("io.github.extendedheight:extendedheight:1.1.3:api")            // компиляция только против API
+    devOnlyNonPublishable("io.github.extendedheight:extendedheight:1.1.3:dev")  // библиотека с миксинами в runClient/runServer
 }
 ```
 
 `@Mod(dependencies = "required-after:extendedheight@[1.1.0,)")`. В игре и в obf-запусках (`runObfServer`/`runObfClient`) в
-`mods` кладётся `extendedheight-1.1.2.jar` и UniMixins. Проверено проектом-потребителем `tools/consumer-test`
+`mods` кладётся `extendedheight-1.1.3.jar` и UniMixins. Проверено проектом-потребителем `tools/consumer-test`
 (свой тип мира −256…319, только API): миксины библиотеки работают и в его dev-окружении, и в obf.
 
 ### Требования
@@ -84,7 +84,7 @@ world.getHeight();                                // maxY + 1 для расши�
 
 ### Версии и стабильность API
 
-- Версия мода — семантическая: `MAJOR.MINOR.PATCH` (сейчас **1.1.2**, задаётся `modVersion` в `gradle.properties`).
+- Версия мода — семантическая: `MAJOR.MINOR.PATCH` (сейчас **1.1.3**, задаётся `modVersion` в `gradle.properties`).
   Зависимость объявляется так: `@Mod(dependencies = "required-after:extendedheight@[1.1.0,)")`.
 - Публичное API — пакеты `io.github.extendedheight.api` (стабильное) и `io.github.extendedheight.api.gen`
   (экспериментальное), оба целиком в `-api.jar`; подробно — [docs/api-guide.md](docs/api-guide.md), раздел 12.
@@ -271,8 +271,10 @@ Angelica, поэтому другие версии нужно проверять
 - **Hodgepodge** (проверен 2.7.218): планировщик чанков (`throttleChunkGeneration`) рассылал ванильные пакеты S21;
   теперь любой ванильный S21 для расширенного мира подменяется расширенным пакетом, настройку выключать не нужно.
   Проверка `earlyChunkTileCoordinateCheck` (по умолчанию включена) считает допустимыми высоты 0–255 и **роняет игру**
-  при создании тайл-энтити ниже нуля (печь в деревне на y −130). Нужно `B:earlyChunkTileCoordinateCheck=false` в
-  `config/hodgepodge.cfg`; проверка лишь уточняет сообщение об ошибке, на игру не влияет.
+  при создании тайл-энтити ниже нуля (печь в деревне на y −130). Мод выключает её сам: его coremod
+  (`EhLoadingPlugin`, `HodgepodgeOverrides`) пишет `B:earlyChunkTileCoordinateCheck=false` в `config/hodgepodge.cfg`
+  (без файла — создаёт его с этой строкой) и ставит в `false` уже прочитанную настройку — раньше, чем Hodgepodge решает,
+  применять ли проверку. Проверка лишь уточняет сообщение об ошибке, на игру не влияет.
   Оптимизация спавна мобов (`optimizeMobSpawning`, по умолчанию включена) **поддерживается** с версии 1.0.1:
   Hodgepodge переписывает поиск точки спавна своим методом с ванильной формулой высоты (мобы не появлялись ниже 0, а в
   чанке, где верхняя заполненная секция ниже y −15, падал тик мира: `bound must be positive`). В расширенных мирах

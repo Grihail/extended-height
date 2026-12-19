@@ -160,11 +160,26 @@ public class MixinPlugin implements IMixinConfigPlugin {
     private static final boolean DISTANT_HORIZONS = MixinPlugin.class
         .getResource("/com/seibel/distanthorizons/common/wrappers/chunk/ChunkWrapper.class") != null;
 
+    /** Dynamic Surroundings с погодой: заменяет addRainParticles и renderRainSnow */
+    private static final boolean DYNAMIC_SURROUNDINGS = MixinPlugin.class
+        .getResource("/org/blockartistry/mod/DynSurround/mixins/early/MixinEntityRenderer.class") != null;
+
     /** Метод, который MixinSpawnerAnimals_optimizeSpawning из Hodgepodge добавляет в SpawnerAnimals */
     static final String HODGEPODGE_SPAWN_METHOD = "hodgepodge$getRandomPosInChunk";
 
-    private static final String HODGEPODGE_SPAWN_MIXIN = "/com/mitchej123/hodgepodge/mixins/early/minecraft/"
-        + "MixinSpawnerAnimals_optimizeSpawning.class";
+    /** Класс миксина: до 2.8 — в minecraft, с 2.8 — в minecraft/world */
+    private static final String[] HODGEPODGE_SPAWN_MIXIN = {
+        "/com/mitchej123/hodgepodge/mixins/early/minecraft/MixinSpawnerAnimals_optimizeSpawning.class",
+        "/com/mitchej123/hodgepodge/mixins/early/minecraft/world/MixinSpawnerAnimals_optimizeSpawning.class" };
+
+    private static boolean hodgepodgeSpawnMixinPresent() {
+        for (String path : HODGEPODGE_SPAWN_MIXIN) {
+            if (MixinPlugin.class.getResource(path) != null) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /** B:optimizeMobSpawning=<значение> в любой категории config/hodgepodge.cfg */
     private static final Pattern HODGEPODGE_SPAWN_OPTION = Pattern
@@ -175,7 +190,7 @@ public class MixinPlugin implements IMixinConfigPlugin {
     /** Применяет ли Hodgepodge optimizeSpawning: читаем его cfg как Forge (по умолчанию true), проверка в postApply */
     public static synchronized boolean hodgepodgeSpawningPresent() {
         if (hodgepodgeSpawning == null) {
-            hodgepodgeSpawning = MixinPlugin.class.getResource(HODGEPODGE_SPAWN_MIXIN) != null
+            hodgepodgeSpawning = hodgepodgeSpawnMixinPresent()
                 && readHodgepodgeSpawningOption();
             LogManager.getLogger("extendedheight")
                 .info(
@@ -228,6 +243,11 @@ public class MixinPlugin implements IMixinConfigPlugin {
             return false;
         }
         if (!DISTANT_HORIZONS && mixinClassName.contains(".compat.dh.")) {
+            return false;
+        }
+        // Dynamic Surroundings overwrites addRainParticles and renderRainSnow (its own rain) at priority 1001: an
+        // injector of a lower priority into a method so merged stops the game
+        if (DYNAMIC_SURROUNDINGS && mixinClassName.endsWith(".client.MixinRainBiomeAt")) {
             return false;
         }
         return !DISABLED;
