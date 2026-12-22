@@ -1,0 +1,72 @@
+# Релиз: пуш тега собирает мод, выкладывает его в GitHub Releases и на CurseForge; что куда - .github/release.json.
+name: Release
+
+on:
+  push:
+    tags: ['*']
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Tag to release (any branch works for a check)
+        required: true
+        default: main
+      to:
+        description: Where to publish; check builds and checks only
+        type: choice
+        options: [check, both, github, curseforge]
+        default: check
+      only:
+        description: CurseForge files to upload, ids from release.json separated by commas (empty = all)
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TAG: ${{ inputs.ref || github.ref_name }}
+      TO: ${{ inputs.to || 'both' }}
+      ONLY: ${{ inputs.only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+
+      # Последняя версия в списке становится JAVA_HOME и запускает Gradle.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: |
+            8
+            17
+            21
+            25
+
+      # Тег, ченджлог, токен и версии игры проверяются до долгой сборки.
+      - name: Check
+        env:
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/release.py check
+
+      - name: Build
+        run: bash ./gradlew assemble --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: jars
+          path: '**/build/libs/*.jar'
+
+      - name: Publish
+        env:
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/release.py publish

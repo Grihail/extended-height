@@ -1,0 +1,25 @@
+{
+  "curseforge": 1769241,
+  "versionKey": "modVersion",
+  "changelog": "CHANGELOG.md",
+  "tag": "{version}",
+  "title": "{version}",
+  "files": [
+    {
+      "id": "1.7.10-forge",
+      "jar": "build/libs/extendedheight-{version}.jar",
+      "name": "{version}",
+      "versions": ["1.7.10", "Forge", "Client", "Server"]
+    }
+  ],
+  "githubOnly": [
+    "build/libs/extendedheight-{version}-api.jar",
+    "build/libs/extendedheight-{version}-dev.jar",
+    "build/libs/extendedheight-{version}-sources.jar"
+  ],
+  "relations": {
+    "requiredDependency": ["unimixins"],
+    "optionalDependency": ["angelica", "archaicfix", "gtnhlib", "hodgepodge"],
+    "incompatible": ["lumi"]
+  }
+}
