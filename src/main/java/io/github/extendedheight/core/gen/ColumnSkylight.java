@@ -1,10 +1,10 @@
 package io.github.extendedheight.core.gen;
 
 import net.minecraft.block.Block;
-import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.core.SectionBlocks;
 
 /**
  * G4: первичный небесный свет и карта высот новой колонки — чистая функция над секциями, без World.
@@ -82,11 +82,6 @@ public final class ColumnSkylight {
     /** Блок по массивам секции без учёта счётчиков */
     public static Block blockAt(ExtendedBlockStorage ebs, int x, int y, int z) {
         int i = y << 8 | z << 4 | x;
-        int id = ebs.getBlockLSBArray()[i] & 255;
-        NibbleArray msb = ebs.getBlockMSBArray();
-        if (msb != null) {
-            id |= msb.get(x, y, z) << 8;
-        }
-        return Block.getBlockById(id);
+        return Block.getBlockById(SectionBlocks.id(ebs, i));
     }
 }

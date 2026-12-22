@@ -15,7 +15,8 @@ import io.github.extendedheight.api.HeightRange;
 import io.github.extendedheight.core.ExtendedChunkNbt;
 
 /** Чтение секций с Y < 0 или Y > 15: расширенные миры читает {@link ExtendedChunkNbt}, ванильные — ваниль */
-@Mixin(AnvilChunkLoader.class)
+// Приоритет ниже 1000: раньше обработчика ChunkAPI, который знает только секции 0…15
+@Mixin(value = AnvilChunkLoader.class, priority = 900)
 public abstract class MixinAnvilChunkLoader {
 
     @Inject(method = "readChunkFromNBT", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)

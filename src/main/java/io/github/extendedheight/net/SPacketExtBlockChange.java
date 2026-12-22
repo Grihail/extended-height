@@ -37,7 +37,7 @@ public class SPacketExtBlockChange extends S23PacketBlockChange implements ExtPa
         self.eh$setY(buf.readInt());
         self.eh$setZ(buf.readInt());
         field_148883_d = Block.getBlockById(buf.readVarIntFromBuffer());
-        field_148884_e = buf.readUnsignedByte();
+        field_148884_e = buf.readVarIntFromBuffer();
     }
 
     @Override
@@ -47,7 +47,7 @@ public class SPacketExtBlockChange extends S23PacketBlockChange implements ExtPa
         buf.writeInt(self.eh$getY());
         buf.writeInt(self.eh$getZ());
         buf.writeVarIntToBuffer(Block.getIdFromBlock(field_148883_d));
-        buf.writeByte(field_148884_e);
+        buf.writeVarIntToBuffer(field_148884_e);
     }
 
     @Override

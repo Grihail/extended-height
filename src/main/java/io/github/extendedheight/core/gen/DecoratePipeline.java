@@ -42,6 +42,7 @@ import io.github.extendedheight.api.gen.DecorationRegion;
 import io.github.extendedheight.api.gen.IParallelDecorator;
 import io.github.extendedheight.api.gen.SectionContext;
 import io.github.extendedheight.core.EhConfig;
+import io.github.extendedheight.core.SectionBlocks;
 
 /**
  * G6: рельеф, украшение и свет колонки в рабочих потоках, чанк вставляется уже освещённым.
@@ -276,7 +277,7 @@ public final class DecoratePipeline {
     private static Chunk assemble(World world, Ready r, int cx, int cz) {
         Chunk chunk = new Chunk(world, cx, cz);
         System.arraycopy(r.sections, 0, chunk.getBlockStorageArray(), 0, r.sections.length);
-        System.arraycopy(r.biomes, 0, chunk.getBiomeArray(), 0, r.biomes.length);
+        SectionBlocks.setBiomes(chunk, r.biomes);
         System.arraycopy(r.heightMap, 0, chunk.heightMap, 0, 256);
         chunk.heightMapMinimum = r.heightMapMinimum;
         Arrays.fill(chunk.precipitationHeightMap, -999);
@@ -407,7 +408,7 @@ public final class DecoratePipeline {
         ExtendedBlockStorage[] sections;
         int[] heightMap;
         int heightMapMinimum;
-        byte[] biomes;
+        short[] biomes;
         List<NBTTagCompound> tiles, entities;
     }
 
@@ -803,7 +804,7 @@ public final class DecoratePipeline {
             r.heightMap = center.heights()
                 .clone();
             r.heightMapMinimum = res.heightMapMinimum;
-            r.biomes = center.primer.rawBiomes()
+            r.biomes = center.primer.rawBiomeIds()
                 .clone();
             r.tiles = new ArrayList<>(center.tiles.values());
             r.entities = new ArrayList<>(center.entities);
@@ -944,8 +945,8 @@ public final class DecoratePipeline {
             if (x - x0 < 0 || x - x0 >= 32 || z - z0 < 0 || z - z0 >= 32) {
                 return null;
             }
-            int id = col(x, z).primer.rawBiomes()[(z & 15) << 4 | (x & 15)] & 255;
-            return id == 255 ? null : BiomeGenBase.getBiome(id);
+            int id = SectionBlocks.unpackBiome(col(x, z).primer.rawBiomeIds()[(z & 15) << 4 | (x & 15)]);
+            return id == -1 ? null : BiomeGenBase.getBiome(id);
         }
 
         @Override

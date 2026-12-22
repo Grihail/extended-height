@@ -32,6 +32,7 @@ import io.github.extendedheight.api.ExtendedHeight;
 import io.github.extendedheight.api.HeightRange;
 import io.github.extendedheight.api.VoidEffects;
 import io.github.extendedheight.client.VoidStats;
+import io.github.extendedheight.core.ChunkApi;
 import io.github.extendedheight.core.EhConfig;
 import io.github.extendedheight.core.VoidEffectsResolver;
 import io.github.extendedheight.mixins.early.client.EntityRendererAccessor;
@@ -248,22 +249,25 @@ public final class ClientSelfTest {
     // ---- проверки без мира ----
 
     private void staticChecks() {
-        report.check(
-            "S26 chunk limit for 36 sections = 4 (5.A)",
-            ChunkCodec.maxChunksPerBulk(36) == 4,
-            ChunkCodec.maxChunksPerBulk(36));
-        report.check(
-            "S26 chunk limit for 64 sections = 2 (5.A)",
-            ChunkCodec.maxChunksPerBulk(64) == 2,
-            ChunkCodec.maxChunksPerBulk(64));
-        report.check(
-            "S26 chunk limit for 128 sections = 1 (5.A)",
-            ChunkCodec.maxChunksPerBulk(128) == 1,
-            ChunkCodec.maxChunksPerBulk(128));
-        report.check(
-            "S26 chunk limit for 16 sections = vanilla 5",
-            ChunkCodec.maxChunksPerBulk(16) == 5,
-            ChunkCodec.maxChunksPerBulk(16));
+        // С ChunkAPI лимит зависит от зарегистрированных данных
+        if (!ChunkApi.active()) {
+            report.check(
+                "S26 chunk limit for 36 sections = 4 (5.A)",
+                ChunkCodec.maxChunksPerBulk(36) == 4,
+                ChunkCodec.maxChunksPerBulk(36));
+            report.check(
+                "S26 chunk limit for 64 sections = 2 (5.A)",
+                ChunkCodec.maxChunksPerBulk(64) == 2,
+                ChunkCodec.maxChunksPerBulk(64));
+            report.check(
+                "S26 chunk limit for 128 sections = 1 (5.A)",
+                ChunkCodec.maxChunksPerBulk(128) == 1,
+                ChunkCodec.maxChunksPerBulk(128));
+            report.check(
+                "S26 chunk limit for 16 sections = vanilla 5",
+                ChunkCodec.maxChunksPerBulk(16) == 5,
+                ChunkCodec.maxChunksPerBulk(16));
+        }
 
         ModContainer self = Loader.instance()
             .getIndexedModList()

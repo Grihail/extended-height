@@ -15,6 +15,7 @@ import io.github.extendedheight.api.ExtendedChunkPrimer;
 import io.github.extendedheight.api.HeightRange;
 import io.github.extendedheight.api.gen.SectionWriter;
 import io.github.extendedheight.core.EhConfig;
+import io.github.extendedheight.core.SectionBlocks;
 
 /** Шаг 4 плана: тесты ExtendedChunkPrimer в фазе write */
 final class PrimerTests {
@@ -73,8 +74,8 @@ final class PrimerTests {
             "sections " + s.length);
         report.check(
             "primer: column biome written, unset columns keep 'not set' (255)",
-            (c.getBiomeArray()[5 << 4 | 3] & 255) == BiomeGenBase.desert.biomeID && (c.getBiomeArray()[0] & 255) == 255,
-            c.getBiomeArray()[5 << 4 | 3] & 255);
+            SectionBlocks.biomes(c)[5 << 4 | 3] == BiomeGenBase.desert.biomeID && SectionBlocks.biomes(c)[0] == -1,
+            SectionBlocks.biomes(c)[5 << 4 | 3]);
         // Верхний ряд верхней секции generateSkylightMap не сканирует — проверяем столбец ниже
         report.check(
             "primer: height map and sky light (generateSkylightMap): stone at 130 -> 131, empty column minY, no sky light under wool",
@@ -235,14 +236,8 @@ final class PrimerTests {
             if (sa[i].getYLocation() != sb[i].getYLocation() || sa[i].isEmpty() != sb[i].isEmpty()) {
                 return "section " + i + " y/empty";
             }
-            if (!Arrays.equals(sa[i].getBlockLSBArray(), sb[i].getBlockLSBArray())) {
+            if (!SectionBlocks.same(sa[i], sb[i])) {
                 return "section " + i + " blocks";
-            }
-            if ((sa[i].getBlockMSBArray() == null) != (sb[i].getBlockMSBArray() == null)) {
-                return "section " + i + " msb presence";
-            }
-            if (!Arrays.equals(sa[i].getMetadataArray().data, sb[i].getMetadataArray().data)) {
-                return "section " + i + " meta";
             }
             if (!Arrays.equals(sa[i].getBlocklightArray().data, sb[i].getBlocklightArray().data)) {
                 return "section " + i + " block light";
@@ -261,7 +256,7 @@ final class PrimerTests {
         if (!Arrays.equals(a.precipitationHeightMap, b.precipitationHeightMap)) {
             return "precipitation map";
         }
-        if (!Arrays.equals(a.getBiomeArray(), b.getBiomeArray())) {
+        if (!Arrays.equals(SectionBlocks.biomes(a), SectionBlocks.biomes(b))) {
             return "biomes";
         }
         return null;

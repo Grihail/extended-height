@@ -1,7 +1,6 @@
 package io.github.extendedheight.core;
 
 import net.minecraft.block.Block;
-import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
 /** Блок по id хранилища через плоскую таблицу вместо реестра FML; таблица своя на каждый мир */
@@ -23,12 +22,11 @@ public final class BlockById {
     /** Блок хранилища в точке (x, y, z внутри куба) */
     public static Block get(ExtendedBlockStorage ebs, int x, int y, int z) {
         int i = y << 8 | z << 4 | x;
-        int id = ebs.getBlockLSBArray()[i] & 255;
-        NibbleArray msb = ebs.getBlockMSBArray();
-        if (msb != null) {
-            id |= msb.get(x, y, z) << 8;
-        }
+        int id = SectionBlocks.id(ebs, i);
         Block[] t = table;
+        if (id >= t.length) {
+            return Block.getBlockById(id);
+        }
         Block b = t[id];
         if (b == null) {
             t[id] = b = Block.getBlockById(id);

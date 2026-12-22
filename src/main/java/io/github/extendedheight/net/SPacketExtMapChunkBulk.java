@@ -9,6 +9,7 @@ import net.minecraft.network.play.server.S26PacketMapChunkBulk;
 import net.minecraft.world.chunk.Chunk;
 
 import io.github.extendedheight.client.ClientPacketHandler;
+import io.github.extendedheight.core.ChunkApi;
 import io.github.extendedheight.core.IExtendedHeightChunk;
 
 /** 0x61, расширенный S26: несколько полных чанков; лимит — {@link ChunkCodec#maxChunksPerBulk} */
@@ -92,12 +93,15 @@ public class SPacketExtMapChunkBulk extends S26PacketMapChunkBulk implements Ext
             addMasks[i] = SectionMask.read(buf);
             expected += ChunkCodec.rawLength(masks[i], addMasks[i], sky, true);
         }
-        if (expected != rawLength || compressedLength < 0 || compressedLength > buf.readableBytes()) {
+        if (!ChunkApi.active() && expected != rawLength || compressedLength < 0 || compressedLength > buf.readableBytes()) {
             throw new IOException("Bad extended chunk bulk lengths " + rawLength + "/" + compressedLength);
         }
         byte[] c = new byte[compressedLength];
         buf.readBytes(c);
         data = ChunkCodec.inflate(c, rawLength);
+        if (ChunkApi.active()) {
+            ChunkApi.check(data, masks, true);
+        }
     }
 
     @Override

@@ -77,7 +77,7 @@ public class SPacketExtMultiBlockChange extends Packet implements ExtPackets.IEx
             xz[i] = buf.readByte();
             ys[i] = buf.readShort();
             blocks[i] = Block.getBlockById(buf.readVarIntFromBuffer());
-            metas[i] = buf.readUnsignedByte();
+            metas[i] = buf.readVarIntFromBuffer();
         }
     }
 
@@ -90,7 +90,7 @@ public class SPacketExtMultiBlockChange extends Packet implements ExtPackets.IEx
             buf.writeByte(xz[i]);
             buf.writeShort(ys[i]);
             buf.writeVarIntToBuffer(Block.getIdFromBlock(blocks[i]));
-            buf.writeByte(metas[i]);
+            buf.writeVarIntToBuffer(metas[i]);
         }
     }
 

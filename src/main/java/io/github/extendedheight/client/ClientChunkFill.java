@@ -12,6 +12,7 @@ import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.core.ChunkApi;
 import io.github.extendedheight.net.SectionMask;
 
 /** Порт клиентского Chunk.fillChunk для расширенных пакетов: 128-битные маски, бит i — storageArrays[i] */
@@ -38,11 +39,54 @@ public final class ClientChunkFill {
                 if (s[l] == null) {
                     s[l] = new ExtendedBlockStorage(l + minSection << 4, sky);
                 }
+            } else if (full && s[l] != null) {
+                s[l] = null;
+            }
+        }
+        if (ChunkApi.active()) {
+            ChunkApi.read(chunk, data, k, mask, full);
+        } else {
+            readSections(chunk, s, data, k, mask, addMask, full, sky);
+        }
+        for (int l = 0; l < s.length; ++l) {
+            if (s[l] != null && mask.get(l)) {
+                s[l].removeInvalidBlocks();
+            }
+        }
+
+        chunk.isLightPopulated = true;
+        chunk.isTerrainPopulated = true;
+        chunk.generateHeightMap();
+
+        List<TileEntity> invalid = new ArrayList<>();
+        for (Object o : chunk.chunkTileEntityMap.values()) {
+            TileEntity te = (TileEntity) o;
+            int x = te.xCoord & 15;
+            int y = te.yCoord;
+            int z = te.zCoord & 15;
+            Block block = te.getBlockType();
+            Block now = chunk.getBlock(x, y, z);
+            int meta = chunk.getBlockMetadata(x, y, z);
+            if ((block != now || te.blockMetadata != meta)
+                && te.shouldRefresh(block, now, te.blockMetadata, meta, chunk.worldObj, x, y, z)) {
+                invalid.add(te);
+            }
+            te.updateContainingBlockInfo();
+        }
+        for (TileEntity te : invalid) {
+            te.invalidate();
+        }
+        createTileEntities(chunk, s, mask);
+    }
+
+    /** Данные в порядке ванильного S21: блоки, метаданные, свет, старшие биты id, биомы */
+    private static void readSections(Chunk chunk, ExtendedBlockStorage[] s, byte[] data, int k, SectionMask mask,
+        SectionMask addMask, boolean full, boolean sky) {
+        for (int l = 0; l < s.length; ++l) {
+            if (mask.get(l)) {
                 byte[] lsb = s[l].getBlockLSBArray();
                 System.arraycopy(data, k, lsb, 0, lsb.length);
                 k += lsb.length;
-            } else if (full && s[l] != null) {
-                s[l] = null;
             }
         }
         for (int l = 0; l < s.length; ++l) {
@@ -81,35 +125,6 @@ public final class ClientChunkFill {
             byte[] biomes = chunk.getBiomeArray();
             System.arraycopy(data, k, biomes, 0, biomes.length);
         }
-        for (int l = 0; l < s.length; ++l) {
-            if (s[l] != null && mask.get(l)) {
-                s[l].removeInvalidBlocks();
-            }
-        }
-
-        chunk.isLightPopulated = true;
-        chunk.isTerrainPopulated = true;
-        chunk.generateHeightMap();
-
-        List<TileEntity> invalid = new ArrayList<>();
-        for (Object o : chunk.chunkTileEntityMap.values()) {
-            TileEntity te = (TileEntity) o;
-            int x = te.xCoord & 15;
-            int y = te.yCoord;
-            int z = te.zCoord & 15;
-            Block block = te.getBlockType();
-            Block now = chunk.getBlock(x, y, z);
-            int meta = chunk.getBlockMetadata(x, y, z);
-            if ((block != now || te.blockMetadata != meta)
-                && te.shouldRefresh(block, now, te.blockMetadata, meta, chunk.worldObj, x, y, z)) {
-                invalid.add(te);
-            }
-            te.updateContainingBlockInfo();
-        }
-        for (TileEntity te : invalid) {
-            te.invalidate();
-        }
-        createTileEntities(chunk, s, mask);
     }
 
     /**

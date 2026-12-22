@@ -93,7 +93,7 @@ public final class ClientPacketHandler {
             world.doPreChunk(x, z, true);
             Chunk chunk = world.getChunkFromChunkCoords(x, z);
             ClientChunkFill.fill(chunk, p.data, offset, p.masks[i], p.addMasks[i], true, range);
-            offset += ChunkCodec.rawLength(p.masks[i], p.addMasks[i], p.sky, true);
+            offset += ChunkCodec.partLength(p.data, offset, p.masks[i], p.addMasks[i], p.sky, true);
             world.markBlockRangeForRenderUpdate(
                 x << 4,
                 range.minY,

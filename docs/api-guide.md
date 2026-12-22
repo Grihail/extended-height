@@ -4,7 +4,7 @@
 добавить свой рельеф, руды и растения, постройки, мобов и погоду по высоте, узнать поверхность или держать часть
 мира загруженной. Знать устройство мода не нужно: здесь всё, что видно снаружи, и что из этого правда работает.
 
-Руководство описывает мод **1.1.3** (API 1.1). Подробнее о генераторе фиксированного мира —
+Руководство описывает мод **1.1.4** (API 1.1). Подробнее о генераторе фиксированного мира —
 [generator-guide.md](generator-guide.md). Всё,
 что помечено **экспериментальным**, может измениться в следующей минорной версии (раздел 12).
 
@@ -86,8 +86,8 @@ repositories { mavenLocal() }
 
 // dependencies.gradle
 dependencies {
-    compileOnly("io.github.extendedheight:extendedheight:1.1.3:api")            // компиляция только против API
-    devOnlyNonPublishable("io.github.extendedheight:extendedheight:1.1.3:dev")  // библиотека с миксинами в runClient/runServer
+    compileOnly("io.github.extendedheight:extendedheight:1.1.4:api")            // компиляция только против API
+    devOnlyNonPublishable("io.github.extendedheight:extendedheight:1.1.4:dev")  // библиотека с миксинами в runClient/runServer
 }
 ```
 
@@ -687,14 +687,16 @@ public void onCubeLoad(CubeEvent.Load e) {
 - **`getTopSolidOrLiquidBlock`** в кубическом мире может синхронно сгенерировать до 32 кубов (раздел 7).
 - **Совместимость.** Кубический мир не открывается с NotEnoughIDs, EndlessIDs, ChunkAPI и ArchaicFix с Phosphor
   (сообщение при входе). Angelica поддерживается (проверено с 2.2.44; с неподходящей версией — сообщение и отключение
-  от мира). Distant Horizons в кубическом мире ничего не получает. Подробно — README, «Совместимость».
+  от мира). Distant Horizons в кубическом мире ничего не получает. С 1.1.4 в фиксированном мире EndlessIDs и ChunkAPI (от 0.8.0) работают:
+  id блоков больше 4095 и биомов больше 255 праймер принимает, а данные секций (`CubicPacketDataManager` и NBT) других
+  модов ChunkAPI доходят до клиента и диска; `PacketDataManager` на весь чанк в сеть не идёт. Подробно — README, «Совместимость».
 - **Спавн и погода по высоте** (разделы 5–6) — только кубический мир, только сервер.
 - **Экспериментальное** может измениться в следующей минорной версии (раздел 12).
 
 ## 12. Версии и стабильность API
 
-- **Версия мода** — `MAJOR.MINOR.PATCH`, сейчас **1.1.3** (`modVersion` в `gradle.properties`; jar
-  `extendedheight-1.1.3.jar`).
+- **Версия мода** — `MAJOR.MINOR.PATCH`, сейчас **1.1.4** (`modVersion` в `gradle.properties`; jar
+  `extendedheight-1.1.4.jar`).
 - **Версия API** — `MAJOR.MINOR`, сейчас **1.1**: `ExtendedHeight.API_VERSION` и FML-аннотация
   `@API(owner = "extendedheight", provides = "ExtendedHeightAPI", apiVersion = "1.1")` на пакетах `api` и `api.gen`.
   Пакет `api.gen` впервые выходит в 1.1 (мод 1.1.0).

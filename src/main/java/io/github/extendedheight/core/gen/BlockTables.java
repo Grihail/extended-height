@@ -2,8 +2,9 @@ package io.github.extendedheight.core.gen;
 
 import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
-import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
+
+import io.github.extendedheight.core.SectionBlocks;
 
 /** Свойства блоков по id для рабочих потоков: без реестра и вызовов на каждый блок; сброс при остановке сервера */
 public final class BlockTables {
@@ -13,15 +14,21 @@ public final class BlockTables {
 
     private static volatile BlockTables current;
 
-    final Block[] blocks = new Block[4096];
+    final Block[] blocks;
     /** Сырая непрозрачность и свечение (без координат) */
-    final int[] opacity = new int[4096], emission = new int[4096];
+    final int[] opacity, emission;
     /** Действующая непрозрачность по правилу computeLightValue, 1..15; 15 — свет не проходит */
-    final byte[] eff = new byte[4096];
-    final byte[] flags = new byte[4096];
+    final byte[] eff;
+    final byte[] flags;
 
     private BlockTables() {
-        for (int id = 0; id < 4096; id++) {
+        int size = size();
+        blocks = new Block[size];
+        opacity = new int[size];
+        emission = new int[size];
+        eff = new byte[size];
+        flags = new byte[size];
+        for (int id = 0; id < size; id++) {
             Block b = Block.getBlockById(id);
             blocks[id] = b;
             int op = b.getLightOpacity(), em = b.getLightValue();
@@ -32,6 +39,17 @@ public final class BlockTables {
                 flags[id] = (byte) (NON_AIR | (b.getTickRandomly() ? TICKS : 0));
             }
         }
+    }
+
+    /** 4096 или, с EndlessIDs, по наибольшему id реестра */
+    private static int size() {
+        int size = 4096;
+        if (SectionBlocks.extendedIds()) {
+            for (Object b : Block.blockRegistry) {
+                size = Math.max(size, Block.getIdFromBlock((Block) b) + 1);
+            }
+        }
+        return size;
     }
 
     static BlockTables get() {
@@ -74,12 +92,6 @@ public final class BlockTables {
 
     /** id блока секции по индексу y << 8 | z << 4 | x */
     static int id(ExtendedBlockStorage ebs, int i) {
-        int id = ebs.getBlockLSBArray()[i] & 255;
-        NibbleArray msb = ebs.getBlockMSBArray();
-        if (msb != null) {
-            int nib = msb.data[i >> 1];
-            id |= ((i & 1) == 0 ? nib & 15 : nib >> 4 & 15) << 8;
-        }
-        return id;
+        return SectionBlocks.id(ebs, i);
     }
 }

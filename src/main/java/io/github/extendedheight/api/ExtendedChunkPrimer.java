@@ -7,11 +7,11 @@ import net.minecraft.init.Blocks;
 import net.minecraft.world.World;
 import net.minecraft.world.biome.BiomeGenBase;
 import net.minecraft.world.chunk.Chunk;
-import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
 import io.github.extendedheight.api.gen.SectionWriter;
 import io.github.extendedheight.core.EhConfig;
+import io.github.extendedheight.core.SectionBlocks;
 import io.github.extendedheight.core.gen.ColumnSkylight;
 
 /** Сборщик одного чанка расширенного мира по реальным y; одноразовый, не потокобезопасный */
@@ -20,7 +20,7 @@ public final class ExtendedChunkPrimer {
     private final HeightRange range;
     private final boolean sky;
     private final ExtendedBlockStorage[] sections;
-    private final byte[] biomes = new byte[256];
+    private final short[] biomes = new short[256];
     /** Секции, куда писал SectionWriter: счётчики блоков пересчитываются при сборке */
     private final boolean[] dirty;
     private final SectionWriter[] writers;
@@ -41,7 +41,7 @@ public final class ExtendedChunkPrimer {
         this.sections = new ExtendedBlockStorage[range.sectionCount()];
         this.dirty = new boolean[sections.length];
         this.writers = new SectionWriter[sections.length];
-        Arrays.fill(biomes, (byte) -1); // ваниль: «ещё не задан», его заполнит world chunk manager
+        Arrays.fill(biomes, (short) -1); // ваниль: «ещё не задан», его заполнит world chunk manager
     }
 
     public HeightRange range() {
@@ -108,15 +108,25 @@ public final class ExtendedChunkPrimer {
         return sections;
     }
 
-    /** Внутреннее для библиотеки (G6): массив биомов без копии (-1 — не задан) */
+    /** Копия биомов младшими байтами id (-1 — не задан); с EndlessIDs id больше 255 обрезаются */
+    @Deprecated
     public byte[] rawBiomes() {
+        byte[] out = new byte[biomes.length];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (byte) biomes[i];
+        }
+        return out;
+    }
+
+    /** Внутреннее для библиотеки (G6): массив биомов без копии, как их хранит чанк (-1 — не задан) */
+    public short[] rawBiomeIds() {
         return biomes;
     }
 
     /** Биом столбца (x, z) чанка: ванильный массив Biomes */
     public void setBiome(int x, int z, BiomeGenBase biome) {
         checkWritable();
-        biomes[(z & 15) << 4 | (x & 15)] = (byte) biome.biomeID;
+        biomes[(z & 15) << 4 | (x & 15)] = SectionBlocks.packBiome(biome.biomeID);
     }
 
     /**
@@ -171,7 +181,7 @@ public final class ExtendedChunkPrimer {
         Chunk chunk = new Chunk(world, chunkX, chunkZ);
         ExtendedBlockStorage[] target = chunk.getBlockStorageArray();
         System.arraycopy(sections, 0, target, 0, sections.length);
-        System.arraycopy(biomes, 0, chunk.getBiomeArray(), 0, biomes.length);
+        SectionBlocks.setBiomes(chunk, biomes);
         boolean worldSky = !world.provider.hasNoSky;
         boolean lightReady = prepared && preparedHeight != null && sky == worldSky;
         if (EhConfig.primerPureLight && !range.isVanilla()) {
@@ -254,20 +264,7 @@ public final class ExtendedChunkPrimer {
         }
 
         private void put(ExtendedBlockStorage ebs, int x, int y, int z, int id, int meta) {
-            ebs.getBlockLSBArray()[y << 8 | z << 4 | x] = (byte) id;
-            NibbleArray msb = ebs.getBlockMSBArray();
-            // Как func_150818_a: старшие биты выделяются только для id > 255
-            if (id > 255) {
-                if (msb == null) {
-                    msb = new NibbleArray(4096, 4);
-                    ebs.setBlockMSBArray(msb);
-                }
-                msb.set(x, y, z, id >> 8 & 15);
-            } else if (msb != null) {
-                msb.set(x, y, z, 0);
-            }
-            ebs.getMetadataArray()
-                .set(x, y, z, meta & 15);
+            SectionBlocks.put(ebs, x, y, z, id, meta & 15);
         }
 
         @Override
@@ -298,19 +295,7 @@ public final class ExtendedChunkPrimer {
             if (ebs == null) {
                 return;
             }
-            int id = idOf(block);
-            Arrays.fill(ebs.getBlockLSBArray(), from, to, (byte) id);
-            NibbleArray msb = ebs.getBlockMSBArray();
-            if (id > 255 && msb == null) {
-                msb = new NibbleArray(4096, 4);
-                ebs.setBlockMSBArray(msb);
-            }
-            if (msb != null) {
-                int hi = id > 255 ? id >> 8 & 15 : 0;
-                Arrays.fill(msb.data, from >> 1, to >> 1, (byte) (hi | hi << 4));
-            }
-            int m = meta & 15;
-            Arrays.fill(ebs.getMetadataArray().data, from >> 1, to >> 1, (byte) (m | m << 4));
+            SectionBlocks.fill(ebs, from, to, idOf(block), meta & 15);
         }
 
         @Override
@@ -320,14 +305,14 @@ public final class ExtendedChunkPrimer {
                 return;
             }
             int id = idOf(block);
-            if (id > 255 || ebs.getBlockMSBArray() != null) {
+            if (id > 255 || SectionBlocks.msb(ebs) != null || SectionBlocks.isWide(ebs)) {
                 for (int y = y0; y <= y1; y++) {
                     put(ebs, x, y, z, id, meta);
                 }
                 return;
             }
             // Частый случай: прямо в массивы, без вызова на блок
-            byte[] lsb = ebs.getBlockLSBArray(), md = ebs.getMetadataArray().data;
+            byte[] lsb = SectionBlocks.lsb(ebs), md = SectionBlocks.meta(ebs).data;
             int m = meta & 15, shift = (x & 1) << 2, keep = 0xF0 >> shift;
             for (int y = y0; y <= y1; y++) {
                 int i = y << 8 | z << 4 | x;

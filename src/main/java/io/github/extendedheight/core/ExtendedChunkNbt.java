@@ -41,11 +41,19 @@ public final class ExtendedChunkNbt {
                     range);
                 continue;
             }
-            storage[index] = readSection(section, sectionY << 4, hasSky);
+            if (ChunkApi.active()) {
+                storage[index] = new ExtendedBlockStorage(sectionY << 4, hasSky);
+                ChunkApi.readSection(chunk, storage[index], section);
+                storage[index].removeInvalidBlocks();
+            } else {
+                storage[index] = readSection(section, sectionY << 4, hasSky);
+            }
         }
 
         chunk.setStorageArrays(storage);
-        if (level.hasKey("Biomes", 7)) {
+        if (ChunkApi.active()) {
+            ChunkApi.readChunk(chunk, level);
+        } else if (level.hasKey("Biomes", 7)) {
             chunk.setBiomeArray(level.getByteArray("Biomes"));
         }
         return chunk;

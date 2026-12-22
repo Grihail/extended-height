@@ -6,6 +6,7 @@ import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.core.SectionBlocks;
 import io.github.extendedheight.mixins.early.ExtendedBlockStorageAccessor;
 
 /**
@@ -112,13 +113,16 @@ public final class ColumnLight {
             if (ebs == null) {
                 continue;
             }
-            byte[] lsb = ebs.getBlockLSBArray();
-            NibbleArray msbArray = ebs.getBlockMSBArray();
+            byte[] lsb = SectionBlocks.lsb(ebs);
+            NibbleArray msbArray = SectionBlocks.msb(ebs);
             byte[] msb = msbArray == null ? null : msbArray.data;
+            boolean wide = SectionBlocks.isWide(ebs);
             int nonAir = 0, ticks = 0;
             for (int i = 0; i < 4096; i++) {
                 int id = lsb[i] & 255;
-                if (msb != null) {
+                if (wide) {
+                    id = SectionBlocks.id(ebs, i);
+                } else if (msb != null) {
                     int nib = msb[i >> 1];
                     id |= ((i & 1) == 0 ? nib & 15 : nib >> 4 & 15) << 8;
                 }
@@ -365,11 +369,7 @@ public final class ColumnLight {
             if (from != null) {
                 // Копия: исходную секцию в это время читают задачи света соседних колонок
                 ebs = new ExtendedBlockStorage(base, sky);
-                System.arraycopy(from.getBlockLSBArray(), 0, ebs.getBlockLSBArray(), 0, 4096);
-                System.arraycopy(from.getMetadataArray().data, 0, ebs.getMetadataArray().data, 0, 2048);
-                if (from.getBlockMSBArray() != null) {
-                    ebs.setBlockMSBArray(new NibbleArray(from.getBlockMSBArray().data.clone(), 4));
-                }
+                SectionBlocks.copy(from, ebs);
                 if (ebs instanceof ExtendedBlockStorageAccessor) {
                     // Счётчики уже посчитаны по таблицам id: обход removeInvalidBlocks не нужен
                     ((ExtendedBlockStorageAccessor) ebs).eh$setBlockRefCount(counts[2 * s]);
@@ -418,6 +418,8 @@ public final class ColumnLight {
         int rowLo = Integer.MAX_VALUE, rowHi = Integer.MIN_VALUE;
         /** Массивы id секций окрестности: [колонка * секций + секция] */
         byte[][] lsb = new byte[0][], msb = new byte[0][];
+        /** Секции с id больше 4095 (EndlessIDs), остальные — null */
+        ExtendedBlockStorage[] wide = new ExtendedBlockStorage[0];
         int sections;
 
         Work() {
@@ -439,6 +441,7 @@ public final class ColumnLight {
             if (lsb.length < 9 * sections) {
                 lsb = new byte[9 * sections][];
                 msb = new byte[9 * sections][];
+                wide = new ExtendedBlockStorage[9 * sections];
             }
         }
 
@@ -448,9 +451,10 @@ public final class ColumnLight {
                 ExtendedBlockStorage[] s = nine[c].sections();
                 for (int i = 0; i < sections; i++) {
                     ExtendedBlockStorage ebs = s[i];
-                    lsb[c * sections + i] = ebs == null ? null : ebs.getBlockLSBArray();
-                    NibbleArray m = ebs == null ? null : ebs.getBlockMSBArray();
+                    lsb[c * sections + i] = ebs == null ? null : SectionBlocks.lsb(ebs);
+                    NibbleArray m = ebs == null ? null : SectionBlocks.msb(ebs);
                     msb[c * sections + i] = m == null ? null : m.data;
+                    wide[c * sections + i] = ebs != null && SectionBlocks.isWide(ebs) ? ebs : null;
                 }
             }
         }
@@ -459,6 +463,7 @@ public final class ColumnLight {
         void unbind() {
             Arrays.fill(lsb, null);
             Arrays.fill(msb, null);
+            Arrays.fill(wide, null);
         }
 
         /** Действующая непрозрачность клетки области; нет секции — воздух */
@@ -472,6 +477,9 @@ public final class ColumnLight {
             int id = l[i] & 255;
             byte[] m = msb[at];
             if (m != null) {
+                if (wide[at] != null) {
+                    return eff[SectionBlocks.id(wide[at], i)];
+                }
                 int nib = m[i >> 1];
                 id |= ((i & 1) == 0 ? nib & 15 : nib >> 4 & 15) << 8;
             }

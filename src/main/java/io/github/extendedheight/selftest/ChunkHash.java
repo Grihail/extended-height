@@ -15,6 +15,8 @@ import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
+import io.github.extendedheight.core.SectionBlocks;
+
 /** Хеши чанка для A/B (FNV-1a 64): full — всё сохраняемое, кроме сущностей; terrain — блоки, meta и биомы */
 public final class ChunkHash {
 
@@ -41,6 +43,12 @@ public final class ChunkHash {
             x *= 0x100000001b3L;
         }
         h = x;
+    }
+
+    private void biomes(Chunk chunk) {
+        for (short v : SectionBlocks.biomes(chunk)) {
+            b(v);
+        }
     }
 
     private void str(String s) {
@@ -82,9 +90,9 @@ public final class ChunkHash {
             }
             full.i(s);
             full.i(ebs.getYLocation());
-            full.bytes(ebs.getBlockLSBArray());
-            full.nibbles(ebs.getBlockMSBArray());
-            full.nibbles(ebs.getMetadataArray());
+            full.bytes(SectionBlocks.lsb(ebs));
+            full.nibbles(SectionBlocks.msb(ebs));
+            full.nibbles(SectionBlocks.meta(ebs));
             full.bytes(ebs.getBlocklightArray().data);
             full.nibbles(ebs.getSkylightArray());
             light.i(ebs.getYLocation());
@@ -93,13 +101,13 @@ public final class ChunkHash {
             // Пустая секция (только свет) рельефа не меняет
             if (!ebs.isEmpty()) {
                 terrain.i(ebs.getYLocation());
-                terrain.bytes(ebs.getBlockLSBArray());
-                terrain.nibbles(ebs.getBlockMSBArray());
-                terrain.nibbles(ebs.getMetadataArray());
+                terrain.bytes(SectionBlocks.lsb(ebs));
+                terrain.nibbles(SectionBlocks.msb(ebs));
+                terrain.nibbles(SectionBlocks.meta(ebs));
             }
         }
-        full.bytes(chunk.getBiomeArray());
-        terrain.bytes(chunk.getBiomeArray());
+        full.biomes(chunk);
+        terrain.biomes(chunk);
         for (int v : chunk.heightMap) {
             full.i(v);
             height.i(v);

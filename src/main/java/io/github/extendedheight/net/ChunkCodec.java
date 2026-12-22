@@ -11,6 +11,7 @@ import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
 import io.github.extendedheight.api.HeightRange;
+import io.github.extendedheight.core.ChunkApi;
 
 /** Данные чанков расширенных пакетов: формат S21/S26, но 128-битные маски, бит i — storageArrays[i] */
 public final class ChunkCodec {
@@ -37,6 +38,12 @@ public final class ChunkCodec {
         return mask.bitCount() * sectionBytes(sky) + addMask.bitCount() * 2048 + (full ? BIOME_BYTES : 0);
     }
 
+    /** Длина данных чанка, которые начинаются в data с offset */
+    public static int partLength(byte[] data, int offset, SectionMask mask, SectionMask addMask, boolean sky,
+        boolean full) {
+        return ChunkApi.active() ? ChunkApi.length(data, offset) : rawLength(mask, addMask, sky, full);
+    }
+
     /** Верхняя граница вывода zlib для несжимаемых данных */
     public static long deflateBound(long n) {
         return n + 5 * ((n + 65534) / 65535) + 6;
@@ -44,12 +51,17 @@ public final class ChunkCodec {
 
     /** Наибольшее k, при котором полный S26 из k худших чанков влезает в кадр (5.A) */
     public static int maxChunksPerBulk(int sections) {
-        long perChunk = (long) WORST_SECTION_BYTES * sections + BIOME_BYTES;
+        long perChunk = worstChunkBytes(sections);
         int k = 0;
         while (k < VANILLA_BULK_CHUNKS && bulkFrameBound(k + 1, perChunk) <= MAX_FRAME) {
             k++;
         }
-        return k;
+        // С ChunkAPI худший случай — все данные всех модов; один чанк шлём всегда, сжатым он меньше
+        return ChunkApi.active() ? Math.max(1, k) : k;
+    }
+
+    private static long worstChunkBytes(int sections) {
+        return ChunkApi.active() ? ChunkApi.maxLength(sections) : (long) WORST_SECTION_BYTES * sections + BIOME_BYTES;
     }
 
     public static long bulkFrameBound(int chunks, long rawPerChunk) {
@@ -74,10 +86,14 @@ public final class ChunkCodec {
         for (int i = 0; i < s.length; i++) {
             if (s[i] != null && (!full || !s[i].isEmpty()) && requestedMask.get(i)) {
                 e.mask.set(i);
-                if (s[i].getBlockMSBArray() != null) {
+                if (!ChunkApi.active() && s[i].getBlockMSBArray() != null) {
                     e.addMask.set(i);
                 }
             }
+        }
+        if (ChunkApi.active()) {
+            e.data = ChunkApi.write(chunk, e.mask, full);
+            return e;
         }
         byte[] out = new byte[rawLength(e.mask, e.addMask, sky, full)];
         int p = 0;
@@ -173,7 +189,7 @@ public final class ChunkCodec {
 
     /** Предел длин из сети: самый большой чанк допустимого диапазона */
     public static void checkLength(int rawLength, int chunks) throws IOException {
-        long max = ((long) WORST_SECTION_BYTES * HeightRange.MAX_SECTIONS + BIOME_BYTES) * Math.max(1, chunks);
+        long max = worstChunkBytes(HeightRange.MAX_SECTIONS) * Math.max(1, chunks);
         if (rawLength < 0 || rawLength > max) {
             throw new IOException("Bad chunk data length " + rawLength);
         }

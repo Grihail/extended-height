@@ -27,6 +27,7 @@ import io.github.extendedheight.api.gen.IParallelDecorator;
 import io.github.extendedheight.api.gen.IParallelTerrain;
 import io.github.extendedheight.api.gen.SectionContext;
 import io.github.extendedheight.core.EhConfig;
+import io.github.extendedheight.core.SectionBlocks;
 
 /**
  * G5: пул потоков рельефа и кэш готовых колонок по (измерение, cx, cz). Главный поток ставит колонки заранее
@@ -432,14 +433,8 @@ public final class TerrainPool {
             if (sa[i] == null) {
                 continue;
             }
-            if (!Arrays.equals(sa[i].getBlockLSBArray(), sb[i].getBlockLSBArray())
-                || !Arrays.equals(sa[i].getMetadataArray().data, sb[i].getMetadataArray().data)) {
+            if (!SectionBlocks.same(sa[i], sb[i])) {
                 return "section " + i + " blocks";
-            }
-            if ((sa[i].getBlockMSBArray() == null) != (sb[i].getBlockMSBArray() == null)
-                || sa[i].getBlockMSBArray() != null
-                    && !Arrays.equals(sa[i].getBlockMSBArray().data, sb[i].getBlockMSBArray().data)) {
-                return "section " + i + " block ids above 255";
             }
             if (sa[i].getSkylightArray() != null
                 && !Arrays.equals(sa[i].getSkylightArray().data, sb[i].getSkylightArray().data)) {
@@ -452,7 +447,7 @@ public final class TerrainPool {
         if (!Arrays.equals(a.heightMap, b.heightMap) || a.heightMapMinimum != b.heightMapMinimum) {
             return "height map";
         }
-        if (!Arrays.equals(a.getBiomeArray(), b.getBiomeArray())) {
+        if (!Arrays.equals(SectionBlocks.biomes(a), SectionBlocks.biomes(b))) {
             return "biomes";
         }
         return null;

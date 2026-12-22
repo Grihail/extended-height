@@ -8,12 +8,15 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import io.github.extendedheight.api.ExtendedHeight;
+import io.github.extendedheight.core.ChunkApi;
 import io.github.extendedheight.net.IVanillaChunkPacket;
 
 /** Ванильный S21 для чанка расширенного мира запоминает чанк; замена — в MixinNetworkManager */
-@Mixin(S21PacketChunkData.class)
+// Приоритет выше 1000: func_149269_a переписывает ChunkAPI
+@Mixin(value = S21PacketChunkData.class, priority = 1100)
 public abstract class MixinS21PacketChunkData implements IVanillaChunkPacket {
 
     @Unique
@@ -29,6 +32,25 @@ public abstract class MixinS21PacketChunkData implements IVanillaChunkPacket {
             this.eh$chunk = chunk;
             this.eh$flags = flags;
             this.eh$full = full;
+        }
+    }
+
+    /** Данные всё равно заменит расширенный пакет, а буфер ChunkAPI рассчитан на 16 секций */
+    @Inject(
+        method = "func_149269_a(Lnet/minecraft/world/chunk/Chunk;ZI)Lnet/minecraft/network/play/server/S21PacketChunkData$Extracted;",
+        at = @At("HEAD"),
+        cancellable = true,
+        require = 1,
+        allow = 1)
+    private static void eh$skipChunkApi(Chunk chunk, boolean full, int flags,
+        CallbackInfoReturnable<S21PacketChunkData.Extracted> cir) {
+        if (ChunkApi.active() && ExtendedHeight.isExtended(chunk.worldObj)) {
+            if (full) {
+                chunk.sendUpdates = true;
+            }
+            S21PacketChunkData.Extracted empty = new S21PacketChunkData.Extracted();
+            empty.field_150282_a = new byte[0];
+            cir.setReturnValue(empty);
         }
     }
 

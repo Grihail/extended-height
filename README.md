@@ -80,8 +80,8 @@ repositories { mavenLocal() }
 
 // dependencies.gradle
 dependencies {
-    compileOnly("io.github.extendedheight:extendedheight:1.1.3:api")            // compile against the API only
-    devOnlyNonPublishable("io.github.extendedheight:extendedheight:1.1.3:dev")  // the library in runClient and runServer
+    compileOnly("io.github.extendedheight:extendedheight:1.1.4:api")            // compile against the API only
+    devOnlyNonPublishable("io.github.extendedheight:extendedheight:1.1.4:dev")  // the library in runClient and runServer
 }
 ```
 

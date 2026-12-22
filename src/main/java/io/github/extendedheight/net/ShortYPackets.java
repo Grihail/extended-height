@@ -182,7 +182,7 @@ public final class ShortYPackets {
             Z.set(this, buf.readInt());
             D1.set(this, (int) buf.readUnsignedByte());
             D2.set(this, (int) buf.readUnsignedByte());
-            BLOCK.set(this, Block.getBlockById(buf.readVarIntFromBuffer() & 4095));
+            BLOCK.set(this, Block.getBlockById(buf.readVarIntFromBuffer()));
         }
 
         @Override
@@ -192,7 +192,7 @@ public final class ShortYPackets {
             buf.writeInt(Z.getInt(this));
             buf.writeByte(D1.getInt(this));
             buf.writeByte(D2.getInt(this));
-            buf.writeVarIntToBuffer(Block.getIdFromBlock((Block) BLOCK.get(this)) & 4095);
+            buf.writeVarIntToBuffer(Block.getIdFromBlock((Block) BLOCK.get(this)));
         }
 
         @Override

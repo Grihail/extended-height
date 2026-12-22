@@ -9,6 +9,7 @@ import net.minecraft.world.chunk.Chunk;
 
 import io.github.extendedheight.api.HeightRange;
 import io.github.extendedheight.client.ClientPacketHandler;
+import io.github.extendedheight.core.ChunkApi;
 import io.github.extendedheight.core.IExtendedHeightChunk;
 
 /** 0x60, расширенный S21: чанк целиком или часть секций; 128-битные маски, minSection для проверки */
@@ -61,13 +62,16 @@ public class SPacketExtChunkData extends Packet implements ExtPackets.IExtPacket
         int rawLength = buf.readInt();
         int compressedLength = buf.readInt();
         ChunkCodec.checkLength(rawLength, 1);
-        if (rawLength != ChunkCodec.rawLength(mask, addMask, sky, full) || compressedLength < 0
+        if (!ChunkApi.active() && rawLength != ChunkCodec.rawLength(mask, addMask, sky, full) || compressedLength < 0
             || compressedLength > buf.readableBytes()) {
             throw new IOException("Bad extended chunk packet lengths " + rawLength + "/" + compressedLength);
         }
         byte[] c = new byte[compressedLength];
         buf.readBytes(c);
         data = ChunkCodec.inflate(c, rawLength);
+        if (ChunkApi.active()) {
+            ChunkApi.check(data, new SectionMask[] { mask }, full);
+        }
     }
 
     @Override

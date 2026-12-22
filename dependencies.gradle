@@ -37,6 +37,9 @@ dependencies {
     // Интеграция с Angelica (вариант B): её классы — цели миксинов mixins/early/client/angelica
     compileOnly("com.github.GTNewHorizons:Angelica:2.2.35:dev") { transitive = false }
     compileOnly("org.joml:joml:1.10.8") // ChunkSectionPos наследует Vector3i
+    // EndlessIDs и ChunkAPI: блоки, биомы и пакеты расширенных миров вместе с их данными
+    compileOnly("com.falsepattern:endlessids-mc1.7.10:1.7.4:dev") { transitive = false }
+    compileOnly("com.falsepattern:chunkapi-mc1.7.10:0.8.4:dev") { transitive = false }
     testImplementation(platform("org.junit:junit-bom:5.10.2"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

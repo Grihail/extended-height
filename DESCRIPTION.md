@@ -44,6 +44,7 @@ The height settings apply only when a world is created. The other settings under
 - **Hodgepodge:** works. The mod turns off one of its checks by itself, which crashed the game below y 0.
 - **Angelica:** works, with and without shaders.
 - **Distant Horizons** (GTNH backport): works in tall worlds.
+- **EndlessIDs and ChunkAPI (0.8.0 or later):** work in tall worlds, including block IDs above 4095 and biome IDs above 255. Roots ∞ doesn't open with them.
 - **Other mods** were made for worlds from 0 to 255. Most of them work, but don't expect their ores or structures below y 0 or above 255.
 - **OptiFine and FastCraft** haven't been tested.
 - **Roots ∞** doesn't open with NotEnoughIDs, EndlessIDs, ChunkAPI, or ArchaicFix with Phosphor: you'll see a message instead. Other mods see only its heights 0 to 255, and maps show only that part.
