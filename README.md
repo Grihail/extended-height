@@ -1,23 +1,78 @@
 # ExtendedHeight
 
-Мод-библиотека для Minecraft 1.7.10 (Forge 10.13.4.1614): расширенный вертикальный диапазон мира для отдельных
-измерений, например y −256…319. Измерения, не включившие расширение, работают как в ванили — по поведению и по
-формату сохранений.
+A library mod for Minecraft 1.7.10 (Forge 10.13.4.1614) that lets a dimension go below y 0 and above y 255, for
+example from −256 to 319. Dimensions that don't ask for it stay vanilla, both in behaviour and in their saves.
 
-Сам мод тоже включает расширение для верхнего мира ванильных типов (Default, Superflat, Large Biomes, Amplified,
-Default_1_1): новые миры получают y −256…511, это можно изменить или вернуть ванильные 0…255 в конфиге (раздел
-`world`, см. «Конфиг»). Уже существующие миры сохраняют свою высоту.
+This page is for programmers: building the mod, working on it and using its API in your own mod. What the mod gives
+players is in [DESCRIPTION.md](DESCRIPTION.md).
 
-> **Версия 1.1.3.** Готовы: хранение, World API, сохранение, свет, сеть и рендер (3a), сущности и спавн ниже 0,
-> API для генераторов (`ExtendedChunkPrimer`, `IBiomeAtProvider`, `IVoidEffectsProvider`). Не готовы: часть 3b (свет
-> клиента против сервера, горизонт, погода и облака у границ, худший случай S26, замеры), совместимость с OptiFine и
-> другими модами (веха 5).
+## What you need
 
-## Подключение
+- [Git](https://git-scm.com/downloads)
+- [JDK 21](https://adoptium.net/temurin/releases/?version=21) (or any JDK from 17 up). The other Java versions the
+  build uses download by themselves.
+- About 2 GB of free disk space.
 
-Пока артефакт не опубликован в общем репозитории, его ставят в mavenLocal: `gradlew publishToMavenLocal` в этом
-проекте (координаты `io.github.extendedheight:extendedheight:1.1.3`, классификаторы `api`, `dev`, `sources` и
-основной обфусцированный jar). В своём моде (шаблон GTNH ExampleMod / RFG):
+## Build
+
+```sh
+git clone https://github.com/Grihail/extended-height.git
+cd extended-height
+./gradlew assemble
+```
+
+In PowerShell on Windows, type `.\gradlew` instead of `./gradlew`.
+
+The first build downloads Gradle, Minecraft, Forge and the libraries, and takes about 5 minutes. The jars appear in
+`build/libs`:
+
+| Jar | What it is |
+| --- | --- |
+| `extendedheight-<version>.jar` | the mod for the game |
+| `extendedheight-<version>-api.jar` | only the API, to compile your mod against |
+| `extendedheight-<version>-dev.jar` | the mod for other mods' development environment |
+| `extendedheight-<version>-sources.jar` | the source code |
+
+The version is `modVersion` in `gradle.properties`.
+
+## Run the game
+
+```sh
+./gradlew runClient
+```
+
+Minecraft starts with the mod. A new world of a vanilla type (Default, Superflat, Large Biomes, Amplified) gets the
+height −256 to 511.
+
+To try the mod in your own game:
+
+1. Make a Minecraft 1.7.10 instance with Forge 10.13.4.1614, for example in
+   [Prism Launcher](https://prismlauncher.org/download/).
+2. Put [UniMixins](https://github.com/LegacyModdingMC/UniMixins/releases)
+   (`+unimixins-all-1.7.10-<version>.jar`) into its `mods` folder.
+3. Run `./gradlew deployMod -PmodsDir="<instance>/.minecraft/mods"`. It builds the mod and puts it into the folder in
+   place of the older version.
+
+## Tests
+
+- `./gradlew test` runs the unit tests.
+- `powershell -ExecutionPolicy Bypass -File scripts/selftest.ps1` runs the self-test: it starts a server and a client
+  several times, writes to extended worlds, restarts and reads them back, and compares with a run without the mod's
+  mixins. `-Env dev` or `-Env obf` runs it in one environment only (both by default), `-NoClient` skips the client,
+  `-Quick` makes it shorter. The reports are in `run/selftest/<env>/*/selftest-result-*.txt`. It needs about 3 GB of
+  free memory.
+- `tools/consumer-test` is a small mod that uses the library only through its API, as another mod would. How to run
+  it is in its [README](tools/consumer-test/README.md).
+
+## Use it in your mod
+
+Install the library into your local Maven repository:
+
+```sh
+./gradlew publishToMavenLocal
+```
+
+Then, in a mod made from the GTNH template (RetroFuturaGradle):
 
 ```groovy
 // repositories.gradle
@@ -25,289 +80,107 @@ repositories { mavenLocal() }
 
 // dependencies.gradle
 dependencies {
-    compileOnly("io.github.extendedheight:extendedheight:1.1.3:api")            // компиляция только против API
-    devOnlyNonPublishable("io.github.extendedheight:extendedheight:1.1.3:dev")  // библиотека с миксинами в runClient/runServer
+    compileOnly("io.github.extendedheight:extendedheight:1.1.3:api")            // compile against the API only
+    devOnlyNonPublishable("io.github.extendedheight:extendedheight:1.1.3:dev")  // the library in runClient and runServer
 }
 ```
 
-`@Mod(dependencies = "required-after:extendedheight@[1.1.0,)")`. В игре и в obf-запусках (`runObfServer`/`runObfClient`) в
-`mods` кладётся `extendedheight-1.1.3.jar` и UniMixins. Проверено проектом-потребителем `tools/consumer-test`
-(свой тип мира −256…319, только API): миксины библиотеки работают и в его dev-окружении, и в obf.
+```java
+@Mod(modid = "mymod", dependencies = "required-after:extendedheight@[1.1.0,)")
+```
 
-### Требования
+In the game the player needs `extendedheight-<version>.jar` and UniMixins. The jars of every version are also on
+[GitHub Releases](https://github.com/Grihail/extended-height/releases).
 
-- Minecraft 1.7.10, Forge 10.13.4.1614.
-- **[UniMixins](https://github.com/LegacyModdingMC/UniMixins)** — обязателен и в клиенте, и на сервере: мод
-  патчит игру через Mixin. Проверено с **UniMixins 0.3.1 и 0.3.2** («all-in-one»). Другие
-  версии не проверялись; моды, которые несут свой Mixin вместо UniMixins (старые SpongeMixins / MixinBooter),
-  не поддерживаются.
+### The API
 
-## API
-
-Пакет `io.github.extendedheight.api`.
+The package is `io.github.extendedheight.api`.
 
 ```java
-// pre-init / init, до загрузки миров:
-ExtendedHeight.register(myDimensionId, -256, 319);       // по ID измерения
-ExtendedHeight.register(MY_WORLD_TYPE, -256, 319);        // по типу мира (только измерение 0)
+// in pre-init or init, before any world loads:
+ExtendedHeight.register(myDimensionId, -256, 319);   // by dimension id
+ExtendedHeight.register(MY_WORLD_TYPE, -256, 319);    // by world type (dimension 0 only)
 
-// или на своём WorldProvider:
+// or on your WorldProvider:
 public class MyProvider extends WorldProvider implements IExtendedHeightProvider {
     public HeightRange getExtendedHeightRange() { return HeightRange.of(-256, 319); }
 }
 
-// чтение:
-HeightRange r = ExtendedHeight.getRange(world);   // HeightRange.VANILLA для обычных миров
-int minY = ExtendedHeight.getMinY(world);         // 0 в ванили
-int maxY = ExtendedHeight.getMaxY(world);         // 255 в ванили
-world.getHeight();                                // maxY + 1 для расширенного мира
+// reading:
+HeightRange r = ExtendedHeight.getRange(world);   // HeightRange.VANILLA for ordinary worlds
+int minY = ExtendedHeight.getMinY(world);         // 0 in vanilla
+int maxY = ExtendedHeight.getMaxY(world);         // 255 in vanilla
 ```
 
-### Ограничения диапазона
+- `minY` is a multiple of 16, from −1024 to 0. `maxY + 1` is a multiple of 16, at least 256. No more than 128
+  sections in all.
+- The range is fixed when the dimension is created for the first time and is saved in `level.dat`. A dimension that
+  already has saved chunks and no saved range stays vanilla forever (with a warning in the log), so register in
+  pre-init or init.
+- If several ways give a range, the first wins: `IExtendedHeightProvider`, then the dimension id, then the world type.
 
-- `minY` кратно 16, `minY ≤ 0`, `minY ≥ −1024`;
-- `maxY + 1` кратно 16, `maxY ≥ 255`;
-- не больше 128 секций.
+The guides go further. They are in Russian:
 
-Ванильный диапазон 0…255 всегда внутри расширенного.
+- [docs/api-guide.md](docs/api-guide.md): the whole API for other mods' authors: terrain, decoration, structures,
+  spawning and weather by height, cubic worlds, versions.
+- [docs/generator-guide.md](docs/generator-guide.md): your own world generator with extended height, its speed and
+  the multithreaded API.
+- [docs/mod-adaptation.md](docs/mod-adaptation.md): making an existing mod work below 0 and above 255.
 
-### Когда диапазон применяется
+### Versions
 
-Диапазон фиксируется, **когда измерение создаётся впервые**, и записывается в `level.dat` (тег `ExtendedHeight`).
-Если ни одно измерение не расширено, тег не пишется. Дальше всегда действует сохранённый диапазон.
+- `api` is stable, `api.gen` is experimental. Everything else (`core`, `net`, `client`, `mixins`, `selftest`) is
+  internal and changes in any version.
+- The API version is `ExtendedHeight.API_VERSION`. MINOR versions only add; a breaking change raises MAJOR. Anything
+  removed is `@Deprecated` for at least one MINOR version first.
+- The save format (the `ExtendedHeight` tag in `level.dat`, negative section `Y` tags) changes only with MAJOR.
 
-Если у измерения уже есть сохранённые чанки (непустые `*.mca` в папке `region` этого измерения), а записи в
-`level.dat` нет, оно **навсегда остаётся ванильным**: в лог пишется WARN, краша нет. Поэтому регистрироваться нужно
-в pre-init/init, а не позже.
+### What breaks other mods
 
-Приоритет запроса: `IExtendedHeightProvider` → регистрация по ID → регистрация по `WorldType` (для измерения 0).
+- Indexing `chunk.getBlockStorageArray()[y >> 4]` misses below y 0. Go through the array and use
+  `ebs.getYLocation()`.
+- Reading `chunk.entityLists[entity.chunkCoordY]` goes out of the array below y 0. Use
+  `World.getEntitiesWithinAABB`.
+- A vanilla `S21PacketChunkData` holds only 16 sections. The mod replaces such packets with its own, but a mod that
+  builds one by hand for an extended chunk gets an error.
+- The mod adds packets in the PLAY state: server to client 0x60–0x64, 0x66, 0x67–0x6B, 0x6D; client to server
+  0x60–0x61. If another mod takes one of these ids, the game doesn't start, and the error names that mod's class.
 
-### Версии и стабильность API
+## Where things are
 
-- Версия мода — семантическая: `MAJOR.MINOR.PATCH` (сейчас **1.1.3**, задаётся `modVersion` в `gradle.properties`).
-  Зависимость объявляется так: `@Mod(dependencies = "required-after:extendedheight@[1.1.0,)")`.
-- Публичное API — пакеты `io.github.extendedheight.api` (стабильное) и `io.github.extendedheight.api.gen`
-  (экспериментальное), оба целиком в `-api.jar`; подробно — [docs/api-guide.md](docs/api-guide.md), раздел 12.
-  Остальные пакеты (`core`, `net`, `client`, `mixins`, `world`, `selftest`) внутренние и могут меняться в любой версии.
-- Версия API отдельно: `ExtendedHeight.API_VERSION` и FML-аннотация `@API(provides = "ExtendedHeightAPI",
-  apiVersion = "1.1")` на пакетах `api` и `api.gen`. MAJOR меняется только при несовместимых изменениях (удалённые или изменённые методы,
-  другой формат сохранения); MINOR — при добавлениях. Удаление — через `@Deprecated` минимум на одну MINOR-версию.
-- Формат сохранения (тег `ExtendedHeight` в `level.dat`, отрицательные теги `Y` секций) — часть контракта, меняется
-  только с MAJOR.
-- Сеть: сервер с модом требует у клиента ту же версию мода.
+Code is in `src/main/java/io/github/extendedheight`; the mod starts in `ExtendedHeightMod.java`.
 
-## Адаптация модов
+| Folder | What is there |
+| --- | --- |
+| `api`, `api/gen` | the public API |
+| `core` | ranges, config, chunk storage, saving; `core/cubic` is the cubic world, `core/gen` the generation threads |
+| `net` | the mod's packets |
+| `client` | rendering, fog, void effects; `client/angelica` is Angelica support |
+| `mixins` | changes to Minecraft's code; `mixins/early/compat` changes to other mods' code |
+| `selftest` | the self-test and the test world types |
 
-**Руководство по API для авторов других модов** (рельеф, украшение, структуры, спавн и погода по высоте, кубы) —
-[docs/api-guide.md](docs/api-guide.md).
+The list of mixins is `src/main/resources/mixins.extendedheight.json`. `core/MixinPlugin` turns off the mixins of
+mods that aren't installed.
 
-Другие моды и генераторы миров — [docs/mod-adaptation.md](docs/mod-adaptation.md). Свой генератор мира (тип мира или
-измерение с расширенной высотой, производительность, будущий многопоточный API) —
-[docs/generator-guide.md](docs/generator-guide.md).
+## Rules
 
-## Сеть
+- Vanilla worlds must behave exactly as without the mod, and their saves must not change.
+- Don't write the world's height limits as numbers (`0`, `255`, `256`, `>> 4` as a section index). Take them from
+  `ExtendedHeight.getMinY` and `getMaxY`.
+- Code that runs on a server must not call client-only methods (`@SideOnly(Side.CLIENT)`): a dedicated server crashes
+  with `NoSuchMethodError`.
+- A mixin into another mod's classes (Angelica, Distant Horizons) must apply only when that mod is installed: add it
+  to the checks in `core/MixinPlugin`.
 
-Мод нужен и на сервере, и на клиенте одной версии: сервер с модом отказывает клиенту без него с понятным
-сообщением. Клиент с модом заходит на серверы без мода (там все миры ванильные). Для расширенных миров используются
-новые ID пакетов в состоянии PLAY (S→C 0x60–0x64, 0x66, для кубических миров 0x67–0x6B и 0x6D; C→S 0x60–0x61); при коллизии с другим модом игра не
-стартует, в тексте ошибки — занявший ID класс. Моды, которые сами создают `S21PacketChunkData` для чанка расширенного
-мира, получат ошибку: ванильный пакет вмещает только 16 секций.
+## Problems
 
-## Конфиг
+Open an [issue](https://github.com/Grihail/extended-height/issues) with the crash report or
+`logs/fml-client-latest.log`.
 
-`config/extendedheight.cfg`, раздел `world` (читает сервер; в одиночной игре — встроенный сервер):
-
-| Опция | По умолчанию | Ваниль 1.7.10 | Что делает |
-| --- | --- | --- | --- |
-| `minY` | `-256` | `0` | Нижняя граница строительства. Кратно 16, от −1024 до 0. |
-| `maxHeight` | `512` | `256` | Предел высоты: блоки ставятся ниже этого y. Кратно 16, не меньше 256; вместе с `minY` — не больше 128 секций (2048 блоков). |
-
-Применяется к верхнему миру ванильных типов только при создании мира: высота записывается в `level.dat`, и
-изменение конфига на существующий мир не влияет. Неверные значения — ошибка в логе и ванильные 0…255.
-
-### Ускорение генерации (раздел `generation`)
-
-Читает сервер. Действует **только в расширенных измерениях**: миры обычной высоты всегда работают на ванильном коде.
-Меняет момент и способ расчёта, а не содержимое рельефа.
-
-| Опция | По умолчанию | Что делает |
-| --- | --- | --- |
-| `pregenAhead` | `true` | Генерировать чанки впереди движущихся игроков в свободное время тика, чтобы полёт в новую местность не останавливал тик. Сам выключается, если у Hodgepodge включён `throttleChunkGeneration`. |
-| `pregenRadius` | `3` | Кольцо чанков за дальностью прорисовки, которое готовится заранее. |
-| `pregenLookaheadSeconds` | `3.0` | Насколько вперёд по движению игрока готовить чанки, в секундах движения. |
-| `tickBudgetMs` | `10` | Время на генерацию заранее за тик, мс; не больше остатка до 50 мс. |
-| `maxPreparedChunks` | `1024` | Сколько подготовленных, но ещё невидимых чанков держать; остальные сохраняются и выгружаются. В высоких мирах предел урезается так, чтобы чанки занимали не больше ~20 % кучи. |
-| `lightEngine` | `vanilla` | Свет новых чанков. `batched` — свет светящихся блоков (лава, глоустоун) и тени под навесами считается одним проходом на чанк вместо прохода на каждый блок: в мирах с лавой под землёй генерация до двух раз быстрее. Свет верен по правилу ванили, но не побайтно равен ванильному; от света зависят мелочи генерации (грибы, снег и лёд), они могут измениться в редких чанках. |
-| `primerPureLight` | `true` | Первый небесный свет и карта высот чанка, собранного через `ExtendedChunkPrimer`, считаются прямо по его секциям, без обхода через мир. Результат побитно тот же. |
-| `terrainThreads` | `-1` | Сколько потоков считают рельеф заранее для генераторов на быстром API (`IParallelTerrain`): `-1` — число ядер минус 2, `0` — выключено (рельеф считается в потоке сервера). Ванильные генераторы и генераторы других модов не затрагивает; мир получается побитно тем же. |
-| `terrainCacheColumns` | `256` | Сколько заранее посчитанных колонок рельефа держать до того, как они понадобятся серверу. |
-| `terrainVerifyEvery` | `0` | Отладка: каждую N-ю колонку из рабочих потоков пересчитать в потоке сервера и сравнить, расхождения — в лог. |
-| `pipelineColumns` | `1024` | Генераторы с украшением в потоках (`IParallelDecorator`): сколько колонок держит конвейер (рельеф в работе и готовые). В высоких мирах предел урезается до ~20 % кучи, но не ниже того, что нужно для дальности прорисовки сервера. При переполнении отпускаются колонки далеко от всех игроков, а если и этого мало — конвейер начинает заново; мир от этого не меняется. |
-| `benchmarkWorldType` | `true` | Добавляет в меню создания мира типы «Roots 2048» — мир-бенчмарк высотой 2048 блоков (y −1024…1023) с каменными корнями на всю высоту — и «Roots ∞» (кубический мир, ниже). Нужен перезапуск. |
-
-### Кубический мир «Roots ∞» (экспериментально)
-
-> **Экспериментально.** Кубический мир нельзя открыть прежними версиями мода (они отказываются открыть сохранение
-> целиком, а не портят его). Формат мира может измениться до выпуска. Angelica в кубическом мире поддерживается
-> (проверено с 2.2.44, ниже); с версией Angelica, к которой миксины мода не подошли, игра при входе в кубический мир
-> показывает сообщение и отключается от мира. Distant Horizons в кубическом мире ничего не получает.
-
-Тип мира «Roots ∞» в меню «Создать мир» (вместе с `benchmarkWorldType`): мир по высоте бесконечен (предел ±33,5 млн
-блоков) и хранится кубами 16×16×16 в папке `eh-cubic/` сохранения. Это те же «корни», что в «Roots 2048»: выше
-y = 1024 — воздух и небо, вниз корни идут без конца. Сервер грузит и шлёт игроку только кубы около него — коробку
-«дальность × вертикальная дальность × дальность»; клиент рисует только пришедшие кубы и не даёт игроку упасть в ещё не
-пришедшее. Чужие моды видят мир как обычный, 0…255 (их генерация и `populate` идут только в этом окне).
-
-`config/extendedheight.cfg`, раздел `cubic` (читает сервер):
-
-| Опция | По умолчанию | Что делает |
-| --- | --- | --- |
-| `verticalViewDistance` | `0` | Сколько кубов вверх и вниз от игрока грузится и отправляется. `0` — автоматически: столько же, сколько по горизонтали, но не больше 12 (при дальности 16 — 12, там, где начинается туман). Никогда не больше дальности прорисовки клиента и 16. |
-| `sendBudgetKb` | `512` | Сколько несжатых данных кубов уходит одному игроку за тик, КиБ; первыми — ближние кубы по направлению взгляда. Клиент подтверждает каждый пакет кубов; если неподтверждённых больше 8 бюджетов (не меньше 4 МиБ), сервер ждёт, а не копит пакеты в памяти. |
-
-**Кубический мир и другие моды.**
-
-- Чужие моды видят мир как обычный 0…255: `getHeight()` — 256, `getBlockStorageArray()` — 16 секций окна, высоты
-  (`getHeightValue`, `heightMap`) зажаты в 0…256; `canBlockSeeTheSky`, `getPrecipitationHeight`,
-  `getTopSolidOrLiquidBlock` вне генерации отвечают правду на любой высоте. `getBlock`/`setBlock` работают на любой
-  высоте в пределе. Во время чужой генерации (`populate`, `IWorldGenerator`) запись вне 0…255 отбрасывается, а если
-  поверхность колонки выше или ниже окна, высоты отвечают «поверхности нет», как в пустом мире (`getHeightValue` — 0,
-  `getTopSolidOrLiquidBlock` и `getPrecipitationHeight` — −1): наземные постройки модов пропускаются, руда ставится.
-- **Не работают** с кубическим миром и отказывают с сообщением при открытии: NotEnoughIDs, EndlessIDs, ChunkAPI (свой
-  формат секций) и ArchaicFix с включённым Phosphor (`B:enablePhosphor=false` в `config/archaicfix.cfg`). Обычные
-  миры с ними работают как раньше.
-- **Distant Horizons** в кубическом мире ничего не получает (LOD нет).
-- **Back to the Future** работает в окне 0…255 (точки интереса жителей вне окна не находятся), его данные колонки
-  сохраняются. Но BTTF ищет точки заново по блокам окна при загрузке колонки: если игрок в это время далеко по высоте
-  (окно не загружено), точки не находятся и при следующей записи теряются. **Waterlogging** работает на любой высоте и переживает перезапуск; его маска хранится в колонке
-  целиком, поэтому при постройках на очень разных высотах она растёт.
-- Таблички, сундуки (открытие крышки), нотные блоки, поршни, головы, спавнеры и кровати работают и выше ±32 767:
-  для них в кубическом мире свои пакеты с `int` y (S24, S35, S33, S0A, C12).
-- **Предел Y** — ±33 554 432. Выше предела блоки не ставятся и не читаются, игрок возвращается на 2 блока ниже
-  границы, прочие сущности удаляются; ниже предела на 64 блока — смерть в пустоте, как в ванили.
-- Карты (JourneyMap, Xaero, VoxelMap) показывают окно 0…255.
-
-### Эффекты пустоты
-
-Эффекты у дна расширенного мира (клиент): ванильное затемнение пустоты (туман и небо чернеют к дну, вне творческого
-режима туман сжимается) и частицы пустоты («depthsuspend»). **Мир задаёт поведение по умолчанию, конфиг игрока может
-только ослабить или убрать эффекты.** Ванильные миры всегда ведут себя как без мода.
-
-Мир выбирает эффекты, реализуя `IVoidEffectsProvider` на `WorldProvider` (любое измерение) или на `WorldType`
-(измерение 0 миров этого типа):
-
-```java
-public VoidEffects getVoidEffects(World world) {
-    return VoidEffects.of(false, ExtendedHeight.getMinY(world), 0.3F); // без тумана, частицы только у дна, 30 %
-    // VoidEffects.none() — ни тумана, ни частиц; null — встроенное поведение библиотеки
-}
-```
-
-Встроенное поведение (мир ничего не выбрал): тумана нет, частицы ниже y 8 (как в ванили — значит, во всей части мира
-ниже 0), половина ванильного количества.
-
-`config/extendedheight.cfg`, раздел `void`:
-
-| Опция | По умолчанию | Что делает |
-| --- | --- | --- |
-| `voidFog` | `auto` | `auto` — как решил мир (встроенное поведение: выключено); `off` — никогда; `on` — включить и в мирах без своего выбора (от `minY`). Включить туман в мире, который его выключил, нельзя. |
-| `voidParticleIntensity` | `1.0` | Множитель количества частиц, которое показывает мир: 1 — как задумал мир, 0 — нет. |
-| `voidParticlesFollowMinY` | `false` | Только для миров без своего выбора: частицы ниже `minY + 8` (у дна), а не ниже y 8. |
-| `vanillaWorldVoidFog` | `true` | Верхний мир ванильных типов: ванильное затемнение пустоты от y 0, как без мода — туман и небо чернеют к y 0, ниже 0 в выживании туман сжимается до нескольких блоков (слепота). `false` — без затемнения; `voidFog = off` тоже выключает. |
-
-Конфиги прошлых сборок переводятся автоматически: `voidFog = true/false` → `on/auto`, `voidParticleIntensity` (раньше —
-доля от ванили, 0.5 по умолчанию) → множитель (0.5 → 1.0).
-
-## Известные ограничения
-
-- Моды, которые индексируют `chunk.getBlockStorageArray()[y >> 4]` напрямую, в расширенном мире промахиваются
-  при y < 0. Правильно — перебирать массив и брать `ebs.getYLocation()`.
-- Расширенное сохранение, открытое **без мода**, падает при загрузке чанков (ванильный загрузчик не знает секций
-  с Y < 0 и Y > 15).
-- В расширенном чанке `entity.chunkCoordY` — реальная секция (может быть отрицательной), а списки
-  `chunk.entityLists` идут от нижней секции мира: индекс = `chunkCoordY − minSection`. Моды, которые сами читают
-  `entityLists[chunkCoordY]`, при отрицательной секции выйдут за массив; правильно — `World.getEntitiesWithinAABB`.
-- `PathPoint.makeHash` упаковывает y в 8 бит; коллизия возможна только у точек на расстоянии 256 по вертикали,
-  что для поиска пути недостижимо.
-
-## Совместимость
-
-**Версии.**
-- Java: классы собраны под Java 8 (версия классов 52, API Java 9+ не используются) — мод рассчитан на Java 8 и новее.
-  Проверен на Java 25 (lwjgl3ify 3.0.39) и в dev-окружении; отдельный запуск на «чистой» Java 8 не выполнялся.
-- Minecraft 1.7.10, Forge 10.13.4.1614.
-
-**Что нужно установить.**
-- **[UniMixins](https://github.com/LegacyModdingMC/UniMixins)** (проверено с 0.3.2) — обязателен на клиенте и на сервере.
-- Сам мод нужен и на сервере, и на клиенте, версии должны совпадать (иначе рукопожатие отклонит вход в расширенный мир).
-- Других обязательных модов нет; Hodgepodge, GTNHLib, ArchaicFix и Angelica для работы **не нужны**.
-
-**Angelica — необязательно.** Если Angelica есть в сборке, интеграция включается сама: миксины на её классы
-(`mixins/early/client/angelica`) применяются только при её наличии (`MixinPlugin`), без неё никаких обращений к её
-классам нет. Проверено с **Angelica 2.2.35** (расширенный мир −256…319, дальность прорисовки 32, шейдеры Complementary
-Reimagined r5.9.3) и **2.2.44** (мир «Roots 2048» и кубический мир «Roots ∞»). Миксины привязаны к внутренним классам
-Angelica, поэтому другие версии нужно проверять.
-
-В **кубическом мире** с Angelica секции её рендера — пришедшие кубы: рисуется окно кубов вокруг камеры, которое шлёт
-сервер, непришедшее не рисуется, выгруженные кубы снимаются. Настройки графики Angelica работают; туман и небо без
-шейдеров — как без Angelica (небо за краем пришедших кубов уходит в цвет тумана), с шейдерами их рисует шейдерпак, а под
-нижним рядом окна кубов рисуется тёмная плоскость, чтобы снизу сквозь щели не светилось небо шейдерпака.
-Если версия Angelica не подходит (миксины мода не нашли нужные места), вход в кубический мир заканчивается
-сообщением и отключением, а не падением.
-
-**Distant Horizons (бэкпорт GTNH) — необязательно.** На 1.7.10 DH считает высоту чанка 0…256, а секцию по номеру в
-массиве (`index * 16`): в расширенном мире построение LOD падало (`Relative position [0,336,0] out of bounds`), и LOD
-не появлялись. Миксины `mixins/early/compat/dh` (только при наличии DH) отдают его обёрткам чанка и уровня диапазон
-расширенного мира; ванильные миры идут по коду DH без изменений. Проверено с **DH upstream-preview8-rple-biomes**
-(3.3.5-dev, lwjgl3ify, мир −256…511, дальность прорисовки 4). Миксины привязаны к внутренним классам DH, поэтому
-другие версии нужно проверять. После ошибок генератора DH сам выключает дальнюю генерацию и сохраняет это в конфиг:
-если сборка запускалась с прежней версией мода, в `config/DistantHorizons.toml` нужно вернуть
-`generatorPlan = "CHUNKS_ONLY"` (или включить генерацию в настройках DH).
-
-**Другие моды.**
-- **ArchaicFix:** освещение Phosphor (`enablePhosphor`, по умолчанию включено) **несовместимо** с модом — сервер падает
-  при создании расширенного мира. В `config/archaicfix.cfg` нужно `B:enablePhosphor=false` (цена — более медленное
-  освещение). Остальные функции ArchaicFix проверены (0.8.0).
-- **Hodgepodge** (проверен 2.7.218): планировщик чанков (`throttleChunkGeneration`) рассылал ванильные пакеты S21;
-  теперь любой ванильный S21 для расширенного мира подменяется расширенным пакетом, настройку выключать не нужно.
-  Проверка `earlyChunkTileCoordinateCheck` (по умолчанию включена) считает допустимыми высоты 0–255 и **роняет игру**
-  при создании тайл-энтити ниже нуля (печь в деревне на y −130). Мод выключает её сам: его coremod
-  (`EhLoadingPlugin`, `HodgepodgeOverrides`) пишет `B:earlyChunkTileCoordinateCheck=false` в `config/hodgepodge.cfg`
-  (без файла — создаёт его с этой строкой) и ставит в `false` уже прочитанную настройку — раньше, чем Hodgepodge решает,
-  применять ли проверку. Проверка лишь уточняет сообщение об ошибке, на игру не влияет.
-  Оптимизация спавна мобов (`optimizeMobSpawning`, по умолчанию включена) **поддерживается** с версии 1.0.1:
-  Hodgepodge переписывает поиск точки спавна своим методом с ванильной формулой высоты (мобы не появлялись ниже 0, а в
-  чанке, где верхняя заполненная секция ниже y −15, падал тик мира: `bound must be positive`). В расширенных мирах
-  высота теперь выбирается так же, как в исправлении ванильного спавна; ванильные миры идут по коду
-  Hodgepodge без изменений. Сверено с байткодом Hodgepodge 2.7.218; в игре с Hodgepodge эта правка ещё не проверялась.
-  Остальные переписанные Hodgepodge методы спавна от высоты не зависят. Выключать настройку не нужно.
-- **CoreTweaks** (0.3.4.7), **GTNHLib** (0.11.54): проверены в сборке с этим модом.
-- OptiFine, FastCraft: не проверялись. NotEnoughIDs/EndlessIDs/ChunkAPI (свой формат секций и пакетов): в
-  расширенном мире не проверялись, кубический мир с ними не открывается (сообщение при входе).
-
-**Что изменилось для игроков.**
-- В расширенном мире **без Angelica** дальность прорисовки на ванильном рендерере ограничена **16 чанками**; сама
-  настройка не меняется и сохраняется как была. С Angelica ограничения нет (проверено на 32).
-- Ванильные пакеты чанков от любых модов в расширенном мире подменяются расширенными: клиент больше не падает
-  (`ArrayIndexOutOfBoundsException` в `Chunk.fillChunk`).
-- Обычные миры и их сохранения не затрагиваются.
-
-## Разработка и тесты
-
-- `gradlew test` — юнит-тесты (индексация секций, ограничения диапазона).
-- `powershell -ExecutionPolicy Bypass -File scripts/selftest.ps1 [-Env dev|obf|both] [-NoClient]` — самотест.
-  Сервер запускается четыре раза: базовый прогон без миксинов, мод без расширенных миров, запись в расширенное
-  измерение, перезапуск и чтение. Клиент запускается один раз: аудит миксинов, создание одиночного мира, выход.
-  При `-Env both` (по умолчанию) всё выполняется дважды — в dev и в обфусцированной среде Forge с собранным
-  reobf-jar и UniMixins, как в настоящей игре. Отчёты — в `run/selftest/<env>/*/selftest-result-*.txt`. Тестовые
-  измерения 4242/4244 регистрируются только при наличии файла `extendedheight-selftest.properties` в рабочей
-  папке. Нужно около 3 ГБ свободной памяти; при нехватке JVM падает с «insufficient memory», это не ошибка мода.
-
-## Лицензия
+## License
 
 Copyright © 2026 Grihail.
 
-Мод распространяется по [GNU LGPL 3.0](COPYING.LESSER) (дополняет [GNU GPL 3.0](COPYING)). Моды и сборки могут
-зависеть от ExtendedHeight и использовать его API без ограничений на свою лицензию; изменённые версии самого мода
-и форки должны оставаться открытыми под LGPL 3.0 с сохранением авторства. Версии до 1.0.1 включительно выпущены
-под MIT.
+[GNU LGPL 3.0](COPYING.LESSER), which adds to [GNU GPL 3.0](COPYING). Your mod can depend on ExtendedHeight and use
+its API under any license. Changed versions of ExtendedHeight itself and its forks must stay open under LGPL 3.0 and
+keep the authorship. Versions up to 1.0.1 were released under MIT.
