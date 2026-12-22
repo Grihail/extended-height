@@ -7,8 +7,8 @@ public final class ColumnData {
 
     public final int cx;
     public final int cz;
-    /** 256 байт биомов, как у ванили */
-    public byte[] biomes = new byte[256];
+    /** 256 биомов в виде SectionBlocks: −1 — не задан */
+    public short[] biomes = new short[256];
     public long inhabitedTime;
     public long lastUpdate;
     /** Окно 0…255 прошло чужой populate */

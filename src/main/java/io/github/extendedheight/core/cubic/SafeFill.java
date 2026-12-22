@@ -20,6 +20,17 @@ public final class SafeFill {
         }
     }
 
+    public static void fill(short[] a, short v) {
+        int n = a.length;
+        if (n == 0) {
+            return;
+        }
+        a[0] = v;
+        for (int len = 1; len < n; len <<= 1) {
+            System.arraycopy(a, 0, a, len, Math.min(len, n - len));
+        }
+    }
+
     public static void fill(int[] a, int v) {
         int n = a.length;
         if (n == 0) {

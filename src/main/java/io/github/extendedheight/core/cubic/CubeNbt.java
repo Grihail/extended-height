@@ -4,7 +4,9 @@ import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
+import io.github.extendedheight.ExtendedHeightMod;
 import io.github.extendedheight.core.ExtendedChunkNbt;
+import io.github.extendedheight.core.SectionBlocks;
 
 /** NBT куба (раздел 3.2) и колонки (раздел 3.3); массивы секции — общим кодом с ExtendedChunkNbt */
 public final class CubeNbt {
@@ -13,6 +15,9 @@ public final class CubeNbt {
     public static final int CUBE_VERSION = 1;
     /** Версия записи колонки */
     public static final int COLUMN_VERSION = 1;
+    /** EndlessIDs: старшие части id (биты 12–15, 16–23) и метаданных (4–7, 8–15); пустые не пишутся */
+    private static final String[] WIDE = { "AddHigh", "AddTop", "DataHigh", "DataTop" };
+    private static boolean wideLost;
 
     private CubeNbt() {}
 
@@ -65,7 +70,9 @@ public final class CubeNbt {
             if (hasSky) {
                 checkLength(tag, "SkyLight", 2048, true);
             }
-            cube.setStorage(ExtendedChunkNbt.readSection(tag, cy << 4, hasSky));
+            ExtendedBlockStorage ebs = ExtendedChunkNbt.readSection(tag, cy << 4, hasSky);
+            readWide(tag, ebs);
+            cube.setStorage(ebs);
         }
         if (tag.hasKey("Entities", 9)) {
             cube.entities = tag.getTagList("Entities", 10);
@@ -90,17 +97,67 @@ public final class CubeNbt {
     public static void writeSection(NBTTagCompound tag, ExtendedBlockStorage ebs, boolean hasSky) {
         tag.setByteArray(
             "Blocks",
-            ebs.getBlockLSBArray()
+            SectionBlocks.lsb(ebs)
                 .clone());
-        NibbleArray msb = ebs.getBlockMSBArray();
+        NibbleArray msb = SectionBlocks.msb(ebs);
         if (msb != null) {
             tag.setByteArray("Add", msb.data.clone());
         }
-        tag.setByteArray("Data", ebs.getMetadataArray().data.clone());
+        tag.setByteArray("Data", SectionBlocks.meta(ebs).data.clone());
+        if (SectionBlocks.isWide(ebs)) {
+            for (int k = 0; k < WIDE.length; k++) {
+                byte[] a = SectionBlocks.widePart(ebs, k);
+                if (a != null && !isZero(a)) {
+                    tag.setByteArray(WIDE[k], a.clone());
+                }
+            }
+        }
         tag.setByteArray("BlockLight", ebs.getBlocklightArray().data.clone());
         if (hasSky) {
             tag.setByteArray("SkyLight", ebs.getSkylightArray().data.clone());
         }
+    }
+
+    /** Старшие части; без EndlessIDs блок с id больше 4095 становится воздухом */
+    private static void readWide(NBTTagCompound tag, ExtendedBlockStorage ebs) {
+        byte[][] parts = null;
+        for (int k = 0; k < WIDE.length; k++) {
+            if (tag.hasKey(WIDE[k], 7)) {
+                checkLength(tag, WIDE[k], SectionBlocks.widePartLength(k), false);
+                if (parts == null) {
+                    parts = new byte[WIDE.length][];
+                }
+                parts[k] = tag.getByteArray(WIDE[k]);
+            }
+        }
+        if (parts == null) {
+            return;
+        }
+        if (SectionBlocks.extendedIds()) {
+            SectionBlocks.setWideParts(ebs, parts);
+        } else {
+            for (int i = 0; i < 4096; i++) {
+                if (parts[0] != null && (parts[0][i >> 1] >> ((i & 1) << 2) & 15) != 0
+                    || parts[1] != null && parts[1][i] != 0) {
+                    SectionBlocks.put(ebs, i & 15, i >> 8, i >> 4 & 15, 0, 0);
+                }
+            }
+            if (!wideLost) {
+                wideLost = true;
+                ExtendedHeightMod.LOG
+                    .warn("This cubic world has blocks with ids above 4095: without EndlessIDs they are read as air");
+            }
+        }
+        ebs.removeInvalidBlocks();
+    }
+
+    private static boolean isZero(byte[] a) {
+        for (byte v : a) {
+            if (v != 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void checkLength(NBTTagCompound tag, String key, int length, boolean required) {
@@ -123,7 +180,11 @@ public final class CubeNbt {
         tag.setInteger("xPos", col.cx);
         tag.setInteger("zPos", col.cz);
         tag.setByte("V", (byte) COLUMN_VERSION);
-        tag.setByteArray("Biomes", col.biomes.clone());
+        tag.setByteArray("Biomes", SectionBlocks.biomeLow(col.biomes));
+        byte[] biomeHigh = SectionBlocks.biomeHigh(col.biomes);
+        if (biomeHigh != null) {
+            tag.setByteArray("BiomesHigh", biomeHigh);
+        }
         tag.setLong("InhabitedTime", col.inhabitedTime);
         tag.setLong("LastUpdate", col.lastUpdate);
         tag.setBoolean("Pop", col.populated);
@@ -158,7 +219,11 @@ public final class CubeNbt {
         if (biomes.length != 256) {
             throw new IllegalArgumentException("Column record has " + biomes.length + " biome bytes");
         }
-        col.biomes = biomes;
+        byte[] biomeHigh = tag.hasKey("BiomesHigh", 7) ? tag.getByteArray("BiomesHigh") : null;
+        if (biomeHigh != null && biomeHigh.length != 256) {
+            throw new IllegalArgumentException("Column record has " + biomeHigh.length + " high biome bytes");
+        }
+        col.biomes = SectionBlocks.biomesOf(biomes, biomeHigh);
         col.inhabitedTime = tag.getLong("InhabitedTime");
         col.lastUpdate = tag.getLong("LastUpdate");
         col.populated = tag.getBoolean("Pop");

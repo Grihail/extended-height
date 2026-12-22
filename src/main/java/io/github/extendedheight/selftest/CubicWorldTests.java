@@ -33,6 +33,7 @@ import io.github.extendedheight.api.gen.ICubicGenerator;
 import io.github.extendedheight.core.ICubicTableHolder;
 import io.github.extendedheight.core.ICubicWorld;
 import io.github.extendedheight.core.RangeResolver;
+import io.github.extendedheight.core.SectionBlocks;
 import io.github.extendedheight.core.cubic.Cube;
 import io.github.extendedheight.core.cubic.CubeWriter;
 import io.github.extendedheight.core.cubic.CubicColumn;
@@ -432,10 +433,10 @@ final class CubicWorldTests {
             return 0x5EEDL;
         }
         long h = 0xcbf29ce484222325L;
-        h = mix(h, e.getBlockLSBArray());
-        NibbleArray msb = e.getBlockMSBArray();
+        h = mix(h, SectionBlocks.lsb(e));
+        NibbleArray msb = SectionBlocks.msb(e);
         h = mix(h, msb == null ? null : msb.data);
-        h = mix(h, e.getMetadataArray().data);
+        h = mix(h, SectionBlocks.meta(e).data);
         h = mix(h, e.getBlocklightArray().data);
         h = mix(h, e.getSkylightArray() == null ? null : e.getSkylightArray().data);
         return h;
@@ -500,7 +501,7 @@ final class CubicWorldTests {
                 if (e != null) {
                     n += 48 + 16 + 4096;
                     n += 3 * (24 + 16 + 2048);
-                    if (e.getBlockMSBArray() != null) {
+                    if (SectionBlocks.msb(e) != null) {
                         n += 24 + 16 + 2048;
                     }
                 }

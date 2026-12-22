@@ -18,7 +18,6 @@ import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.MathHelper;
 import net.minecraft.world.ChunkPosition;
 import net.minecraft.world.World;
-import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
 import cpw.mods.fml.common.FMLCommonHandler;
@@ -29,6 +28,7 @@ import io.github.extendedheight.core.CubicTable;
 import io.github.extendedheight.core.IClientCubicTable;
 import io.github.extendedheight.core.ICubicWorld;
 import io.github.extendedheight.core.MixinPlugin;
+import io.github.extendedheight.core.SectionBlocks;
 import io.github.extendedheight.core.YBounds;
 import io.github.extendedheight.core.cubic.ClientCubicWorld;
 import io.github.extendedheight.core.cubic.CubeRenderTracker;
@@ -213,7 +213,7 @@ public final class CubicClientHandler {
             }
         }
         if (p.biomes != null) {
-            System.arraycopy(p.biomes, 0, col.chunk.getBiomeArray(), 0, 256);
+            SectionBlocks.setBiomes(col.chunk, p.biomes);
         }
         int[] old = cw.setTops(col, p.tops);
         if (old != null) {
@@ -249,16 +249,16 @@ public final class CubicClientHandler {
             if ((flags & SPacketCubes.STORAGE) != 0) {
                 boolean sky = (flags & SPacketCubes.SKY) != 0;
                 ebs = new ExtendedBlockStorage(cy << 4, sky);
-                bb.get(ebs.getBlockLSBArray());
-                bb.get(ebs.getMetadataArray().data);
+                bb.get(SectionBlocks.lsb(ebs));
+                bb.get(SectionBlocks.meta(ebs).data);
                 bb.get(ebs.getBlocklightArray().data);
                 if (sky) {
                     bb.get(ebs.getSkylightArray().data);
                 }
                 if ((flags & SPacketCubes.ADD) != 0) {
-                    NibbleArray msb = ebs.createBlockMSBArray();
-                    bb.get(msb.data);
+                    bb.get(SectionBlocks.createMsb(ebs).data);
                 }
+                readWide(bb, flags, ebs);
                 ebs.removeInvalidBlocks();
             }
             if (!cw.isValidCubeY(cy)) {
@@ -286,6 +286,23 @@ public final class CubicClientHandler {
                 // C6: первый приход — дальние соседи не пересобираются (на месте куба у них был «воздух»)
                 CubeRebuild.onArrived(world, cw, cx, cy, cz);
             }
+        }
+    }
+
+    /** Старшие части id и метаданных; без EndlessIDs у клиента пропускаются */
+    private static void readWide(ByteBuffer bb, int flags, ExtendedBlockStorage ebs) {
+        if (flags < SPacketCubes.WIDE) {
+            return;
+        }
+        byte[][] parts = new byte[SectionBlocks.WIDE_PARTS][];
+        for (int k = 0; k < parts.length; k++) {
+            if ((flags & SPacketCubes.WIDE << k) != 0) {
+                parts[k] = new byte[SectionBlocks.widePartLength(k)];
+                bb.get(parts[k]);
+            }
+        }
+        if (SectionBlocks.extendedIds()) {
+            SectionBlocks.setWideParts(ebs, parts);
         }
     }
 

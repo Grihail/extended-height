@@ -20,6 +20,7 @@ import net.minecraftforge.event.world.ChunkWatchEvent;
 
 import io.github.extendedheight.core.EhConfig;
 import io.github.extendedheight.core.ICubicPlayer;
+import io.github.extendedheight.core.SectionBlocks;
 import io.github.extendedheight.core.gen.ViewOrder;
 import io.github.extendedheight.net.SPacketColumnUnload;
 import io.github.extendedheight.net.SPacketCubeBlocks;
@@ -351,7 +352,7 @@ public final class PlayerCubeMap {
                     s = new Sent(cx, cz);
                     s.tops = tops;
                     vw.columns.put(key, s);
-                    send(vw, new SPacketCubicColumn(cx, cz, col.chunk.getBiomeArray(), tops));
+                    send(vw, new SPacketCubicColumn(cx, cz, SectionBlocks.biomes(col.chunk), tops));
                     MinecraftForge.EVENT_BUS.post(new ChunkWatchEvent.Watch(new ChunkCoordIntPair(cx, cz), vw.player));
                     columnsSent++;
                     added = true;

@@ -5,6 +5,8 @@ import java.util.List;
 
 import cpw.mods.fml.common.Loader;
 
+import io.github.extendedheight.core.SectionBlocks;
+
 /** C7: моды, с которыми кубический мир не работает (проект, 8.3): отказ с понятным сообщением */
 public final class CubicCompat {
 
@@ -13,15 +15,12 @@ public final class CubicCompat {
     /** Несовместимые моды и настройки; пусто — можно */
     public static List<String> problems() {
         List<String> out = new ArrayList<>();
-        // Свой формат секций и пакетов: наш куб — ванильные 12-битные id
+        // Свой формат секций, которого мы не знаем
         if (Loader.isModLoaded("neid")) {
             out.add("NotEnoughIDs (own block storage format)");
         }
-        if (Loader.isModLoaded("endlessids")) {
-            out.add("EndlessIDs (own block storage format)");
-        }
-        if (Loader.isModLoaded("chunkapi")) {
-            out.add("ChunkAPI (own chunk storage and packets)");
+        if (Loader.isModLoaded("endlessids") && !SectionBlocks.endlessIdsSupported()) {
+            out.add("EndlessIDs older than 1.5.0 (update it)");
         }
         if (phosphorEnabled()) {
             out.add("ArchaicFix Phosphor lighting (set B:enablePhosphor=false in config/archaicfix.cfg)");

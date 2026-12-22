@@ -19,7 +19,7 @@ public class SPacketCubeBlocks extends Packet implements ExtPackets.IExtPacket {
     public int cx, cy, cz;
     public short[] positions;
     public Block[] blocks;
-    public byte[] metas;
+    public int[] metas;
 
     public SPacketCubeBlocks() {}
 
@@ -30,13 +30,13 @@ public class SPacketCubeBlocks extends Packet implements ExtPackets.IExtPacket {
         this.cz = cz;
         positions = new short[n];
         blocks = new Block[n];
-        metas = new byte[n];
+        metas = new int[n];
         for (int i = 0; i < n; i++) {
             int p = pos[i] & 0xFFF;
             positions[i] = (short) p;
             int x = p & 15, z = p >> 4 & 15, y = p >> 8;
             blocks[i] = ebs == null ? Blocks.air : ebs.getBlockByExtId(x, y, z);
-            metas[i] = (byte) (ebs == null ? 0 : ebs.getExtBlockMetadata(x, y, z));
+            metas[i] = ebs == null ? 0 : ebs.getExtBlockMetadata(x, y, z);
         }
         CubicPackets.SENT.incrementAndGet(CubicPackets.CUBE_BLOCKS);
     }
@@ -52,11 +52,11 @@ public class SPacketCubeBlocks extends Packet implements ExtPackets.IExtPacket {
         }
         positions = new short[n];
         blocks = new Block[n];
-        metas = new byte[n];
+        metas = new int[n];
         for (int i = 0; i < n; i++) {
             positions[i] = (short) (buf.readShort() & 0xFFF);
             blocks[i] = Block.getBlockById(buf.readVarIntFromBuffer());
-            metas[i] = (byte) (buf.readUnsignedByte() & 15);
+            metas[i] = buf.readVarIntFromBuffer() & 0xFFFF;
         }
     }
 
@@ -69,7 +69,7 @@ public class SPacketCubeBlocks extends Packet implements ExtPackets.IExtPacket {
         for (int i = 0; i < positions.length; i++) {
             buf.writeShort(positions[i]);
             buf.writeVarIntToBuffer(Block.getIdFromBlock(blocks[i]));
-            buf.writeByte(metas[i]);
+            buf.writeVarIntToBuffer(metas[i]);
         }
     }
 

@@ -23,6 +23,7 @@ import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
 import net.minecraft.world.ChunkCoordIntPair;
 import net.minecraft.world.biome.BiomeGenBase;
+import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
 import io.github.extendedheight.api.gen.CubeContext;
@@ -30,6 +31,7 @@ import io.github.extendedheight.api.gen.CubeHint;
 import io.github.extendedheight.api.gen.CubeRegion;
 import io.github.extendedheight.api.gen.CubicColumnContext;
 import io.github.extendedheight.api.gen.ICubicGenerator;
+import io.github.extendedheight.core.SectionBlocks;
 import io.github.extendedheight.core.cubic.CubePos;
 import io.github.extendedheight.core.cubic.CubeWriter;
 import io.github.extendedheight.core.cubic.SafeFill;
@@ -176,9 +178,9 @@ public final class CubePipeline {
     static final class ColumnInfo {
 
         final CubicColumnContext ctx;
-        final byte[] biomes;
+        final short[] biomes;
 
-        ColumnInfo(CubicColumnContext ctx, byte[] biomes) {
+        ColumnInfo(CubicColumnContext ctx, short[] biomes) {
             this.ctx = ctx;
             this.biomes = biomes;
         }
@@ -190,8 +192,8 @@ public final class CubePipeline {
         long k = ChunkCoordIntPair.chunkXZ2Int(cx, cz) * 0x9E3779B97F4A7C15L;
         ColumnInfo c = columns.get(k);
         if (c == null) {
-            byte[] b = new byte[256];
-            SafeFill.fill(b, (byte) -1);
+            short[] b = new short[256];
+            SafeFill.fill(b, (short) -1);
             CubicColumnContext ctx = new CubicColumnContext(seed, cx, cz, b);
             gen.generateColumn(ctx);
             c = new ColumnInfo(ctx, b);
@@ -389,12 +391,21 @@ public final class CubePipeline {
         if (ea || eb) {
             return ea == eb;
         }
-        if (!java.util.Arrays.equals(a.getBlockLSBArray(), b.getBlockLSBArray())
-            || !java.util.Arrays.equals(a.getMetadataArray().data, b.getMetadataArray().data)) {
+        if (!java.util.Arrays.equals(SectionBlocks.lsb(a), SectionBlocks.lsb(b))
+            || !java.util.Arrays.equals(SectionBlocks.meta(a).data, SectionBlocks.meta(b).data)) {
             return false;
         }
-        byte[] ma = a.getBlockMSBArray() == null ? null : a.getBlockMSBArray().data;
-        byte[] mb = b.getBlockMSBArray() == null ? null : b.getBlockMSBArray().data;
+        for (int k = 0; k < SectionBlocks.WIDE_PARTS; k++) {
+            if (!sameOrZero(SectionBlocks.widePart(a, k), SectionBlocks.widePart(b, k))) {
+                return false;
+            }
+        }
+        NibbleArray na = SectionBlocks.msb(a), nb = SectionBlocks.msb(b);
+        return sameOrZero(na == null ? null : na.data, nb == null ? null : nb.data);
+    }
+
+    /** Массивы совпадают; отсутствующий равен нулевому */
+    private static boolean sameOrZero(byte[] ma, byte[] mb) {
         return ma == null || mb == null ? isZero(ma) && isZero(mb) : java.util.Arrays.equals(ma, mb);
     }
 
@@ -1009,14 +1020,17 @@ public final class CubePipeline {
             if (r == null || r.ebs == null) {
                 return r == null ? 0 : 64;
             }
-            return 64 + 48 + 4096 + 2048 + 16 + (r.ebs.getBlockMSBArray() == null ? 0 : 2048 + 16);
+            return 64 + 48 + 4096 + 2048 + 16 + (SectionBlocks.msb(r.ebs) == null ? 0 : 2048 + 16)
+                + (SectionBlocks.isWide(r.ebs) ? 6144 : 0);
         }
 
         private long snapBytes(CubeLight.Snap s) {
             if (s == null || s.lsb == null) {
                 return 0;
             }
-            return 64 + 4096 + 16 + (s.msb == null ? 0 : 2048 + 16) + s.emitters.length * 4L;
+            return 64 + 4096 + 16 + (s.msb == null ? 0 : 2048 + 16)
+                + (s.wide == null ? 0 : 6144 + 8192)
+                + s.emitters.length * 4L;
         }
 
         // ---- задачи (любой поток) ----
@@ -1169,7 +1183,7 @@ public final class CubePipeline {
         private final int wx, wy, wz, x0, y0, z0;
         private final Ready[] cubes;
         private final Block[] blocks = BlockTables.blocksById();
-        private final byte[][] biomes = new byte[4][];
+        private final short[][] biomes = new short[4][];
         private Random random;
         /** Добавка к сиду Random: 0 — генератор мира, иначе от id декоратора */
         private long salt;
@@ -1270,12 +1284,12 @@ public final class CubePipeline {
                 return null;
             }
             int i = (x - x0) >> 4 | ((z - z0) >> 4) << 1;
-            byte[] b = biomes[i];
+            short[] b = biomes[i];
             if (b == null) {
                 b = biomes[i] = column(x >> 4, z >> 4).biomes;
             }
-            int id = b[(z & 15) << 4 | (x & 15)] & 255;
-            return id == 255 ? null : BiomeGenBase.getBiome(id);
+            int id = SectionBlocks.unpackBiome(b[(z & 15) << 4 | (x & 15)]);
+            return id < 0 ? null : BiomeGenBase.getBiome(id);
         }
 
         @Override

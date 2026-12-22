@@ -5,6 +5,7 @@ import java.util.Arrays;
 import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
+import io.github.extendedheight.core.SectionBlocks;
 import io.github.extendedheight.core.cubic.SafeFill;
 import io.github.extendedheight.core.gen.BlockTables;
 
@@ -45,11 +46,13 @@ public final class CubeLight {
     public static final class Snap {
 
         /** Пустой куб: воздух, без света своего */
-        public static final Snap EMPTY = new Snap(null, null, NO_EMITTERS, NONE, false);
+        public static final Snap EMPTY = new Snap(null, null, null, NO_EMITTERS, NONE, false);
 
         /** null — только воздух */
         public final byte[] lsb;
         public final byte[] msb;
+        /** Есть id больше 4095 (EndlessIDs): копия секции, из которой они читаются; иначе null */
+        public final ExtendedBlockStorage wide;
         /** Пары (индекс y << 8 | z << 4 | x, свечение) */
         public final int[] emitters;
         /** Бит z << 4 | x: в столбике есть непрозрачный блок */
@@ -57,9 +60,10 @@ public final class CubeLight {
         /** Все клетки непрозрачны и ничего не светится: свет внутри — 0 */
         public final boolean allOpaque;
 
-        Snap(byte[] lsb, byte[] msb, int[] emitters, long[] opaque, boolean allOpaque) {
+        Snap(byte[] lsb, byte[] msb, ExtendedBlockStorage wide, int[] emitters, long[] opaque, boolean allOpaque) {
             this.lsb = lsb;
             this.msb = msb;
+            this.wide = wide;
             this.emitters = emitters;
             this.opaque = opaque;
             this.allOpaque = allOpaque;
@@ -70,10 +74,11 @@ public final class CubeLight {
             if (ebs == null || ebs.isEmpty()) {
                 return EMPTY;
             }
-            byte[] lsb = ebs.getBlockLSBArray()
+            byte[] lsb = SectionBlocks.lsb(ebs)
                 .clone();
-            NibbleArray m = ebs.getBlockMSBArray();
+            NibbleArray m = SectionBlocks.msb(ebs);
             byte[] msb = m == null ? null : m.data.clone();
+            ExtendedBlockStorage wide = SectionBlocks.wideCopy(ebs);
             byte[] eff = BlockTables.effTable();
             int[] opacity = BlockTables.opacityTable();
             int[] emission = BlockTables.emissionTable();
@@ -82,7 +87,7 @@ public final class CubeLight {
             int n = 0;
             boolean allOpaque = true;
             for (int i = 0; i < 4096; i++) {
-                int id = id(lsb, msb, i);
+                int id = id(lsb, msb, wide, i);
                 if (eff[id] < 15) {
                     allOpaque = false;
                 }
@@ -100,7 +105,7 @@ public final class CubeLight {
                     allOpaque = false;
                 }
             }
-            return new Snap(lsb, msb, n == 0 ? NO_EMITTERS : Arrays.copyOf(em, n), opaque, allOpaque);
+            return new Snap(lsb, msb, wide, n == 0 ? NO_EMITTERS : Arrays.copyOf(em, n), opaque, allOpaque);
         }
     }
 
@@ -109,14 +114,15 @@ public final class CubeLight {
         if (ebs == null || ebs.isEmpty()) {
             return NO_EMITTERS;
         }
-        byte[] lsb = ebs.getBlockLSBArray();
-        NibbleArray m = ebs.getBlockMSBArray();
+        byte[] lsb = SectionBlocks.lsb(ebs);
+        NibbleArray m = SectionBlocks.msb(ebs);
         byte[] msb = m == null ? null : m.data;
+        ExtendedBlockStorage wide = SectionBlocks.isWide(ebs) ? ebs : null;
         int[] emission = BlockTables.emissionTable();
         int[] em = NO_EMITTERS;
         int n = 0;
         for (int i = 0; i < 4096; i++) {
-            int e = emission[id(lsb, msb, i)];
+            int e = emission[id(lsb, msb, wide, i)];
             if (e > 0) {
                 if (n + 2 > em.length) {
                     em = Arrays.copyOf(em, Math.max(16, em.length * 2));
@@ -128,9 +134,13 @@ public final class CubeLight {
         return n == 0 ? NO_EMITTERS : Arrays.copyOf(em, n);
     }
 
-    static int id(byte[] lsb, byte[] msb, int i) {
+    /** wide != null — id читаются из него; проверяется только при msb: без старших бит id не больше 255 */
+    static int id(byte[] lsb, byte[] msb, ExtendedBlockStorage wide, int i) {
         int id = lsb[i] & 255;
         if (msb != null) {
+            if (wide != null) {
+                return SectionBlocks.id(wide, i);
+            }
             int nib = msb[i >> 1];
             id |= ((i & 1) == 0 ? nib & 15 : nib >> 4 & 15) << 8;
         }
@@ -141,6 +151,7 @@ public final class CubeLight {
     public static final class Region {
 
         final byte[][] lsb = new byte[27][], msb = new byte[27][];
+        final ExtendedBlockStorage[] wide = new ExtendedBlockStorage[27];
         final int[][] emitters = new int[27][];
         final long[][] opaque = new long[27][];
         final boolean[] missing = new boolean[27];
@@ -158,6 +169,7 @@ public final class CubeLight {
             }
             lsb[k] = s.lsb;
             msb[k] = s.msb;
+            wide[k] = s.wide;
             emitters[k] = s.emitters;
             opaque[k] = s.opaque;
             missing[k] = false;
@@ -171,11 +183,13 @@ public final class CubeLight {
             if (ebs == null || ebs.isEmpty()) {
                 lsb[k] = null;
                 msb[k] = null;
+                wide[k] = null;
                 emitters[k] = NO_EMITTERS;
             } else {
-                lsb[k] = ebs.getBlockLSBArray();
-                NibbleArray m = ebs.getBlockMSBArray();
+                lsb[k] = SectionBlocks.lsb(ebs);
+                NibbleArray m = SectionBlocks.msb(ebs);
                 msb[k] = m == null ? null : m.data;
+                wide[k] = SectionBlocks.isWide(ebs) ? ebs : null;
                 emitters[k] = em;
             }
             opaque[k] = mask;
@@ -189,6 +203,7 @@ public final class CubeLight {
         public void setMissing(int k, long[] mask) {
             lsb[k] = null;
             msb[k] = null;
+            wide[k] = null;
             emitters[k] = NO_EMITTERS;
             opaque[k] = mask;
             missing[k] = true;
@@ -294,6 +309,7 @@ public final class CubeLight {
         int[] touchedList = new int[4096];
         int touched;
         final byte[][] lsb = new byte[27][], msb = new byte[27][];
+        final ExtendedBlockStorage[] wide = new ExtendedBlockStorage[27];
         final boolean[] missing = new boolean[27];
         byte[] eff;
         int[] opacity;
@@ -309,6 +325,7 @@ public final class CubeLight {
             for (int k = 0; k < 27; k++) {
                 lsb[k] = r.lsb[k];
                 msb[k] = r.msb[k];
+                wide[k] = r.wide[k];
                 missing[k] = r.missing[k];
             }
             eff = BlockTables.effTable();
@@ -318,6 +335,7 @@ public final class CubeLight {
         void unbind() {
             SafeFill.fill(lsb, null);
             SafeFill.fill(msb, null);
+            SafeFill.fill(wide, null);
         }
 
         /** Действующая непрозрачность клетки; незагруженный куб — стена */
@@ -330,7 +348,7 @@ public final class CubeLight {
             if (l == null) {
                 return 1;
             }
-            return eff[id(l, msb[k], (row & 15) << 8 | (z & 15) << 4 | (x & 15))];
+            return eff[id(l, msb[k], wide[k], (row & 15) << 8 | (z & 15) << 4 | (x & 15))];
         }
 
         /** Нижняя строка неба по столбикам; 0 — считать, 1 — у центра неба нет и не будет, 2 — центр весь в небе */
@@ -360,7 +378,7 @@ public final class CubeLight {
                             int found = -1;
                             if (l != null) {
                                 for (int y = 15; y >= 0; y--) {
-                                    if (opacity[id(l, msb[k], y << 8 | bit)] > 0) {
+                                    if (opacity[id(l, msb[k], wide[k], y << 8 | bit)] > 0) {
                                         found = y;
                                         break;
                                     }

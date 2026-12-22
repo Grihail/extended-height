@@ -32,6 +32,7 @@ import io.github.extendedheight.api.gen.ICubicDecorator;
 import io.github.extendedheight.api.gen.ICubicGenerator;
 import io.github.extendedheight.core.EhConfig;
 import io.github.extendedheight.core.ICubicWorld;
+import io.github.extendedheight.core.SectionBlocks;
 import io.github.extendedheight.core.cubic.Cube;
 import io.github.extendedheight.core.cubic.CubicColumn;
 import io.github.extendedheight.core.cubic.CubicHooks;
@@ -261,10 +262,10 @@ final class CubicGenTests {
         if (e == null || e.isEmpty()) {
             h = 0x5EEDL;
         } else {
-            h = mix(h, e.getBlockLSBArray());
-            NibbleArray msb = e.getBlockMSBArray();
+            h = mix(h, SectionBlocks.lsb(e));
+            NibbleArray msb = SectionBlocks.msb(e);
             h = mix(h, msb == null ? null : msb.data);
-            h = mix(h, e.getMetadataArray().data);
+            h = mix(h, SectionBlocks.meta(e).data);
             for (Object l : new Object[] { r.tileList(), r.entityList(), r.tickList() }) {
                 h = h * 31 + (l == null ? 0
                     : l.toString()
@@ -285,10 +286,10 @@ final class CubicGenTests {
             return 0x5EEDL;
         }
         long h = 0xcbf29ce484222325L;
-        h = mix(h, e.getBlockLSBArray());
-        NibbleArray msb = e.getBlockMSBArray();
+        h = mix(h, SectionBlocks.lsb(e));
+        NibbleArray msb = SectionBlocks.msb(e);
         h = mix(h, msb == null ? null : msb.data);
-        h = mix(h, e.getMetadataArray().data);
+        h = mix(h, SectionBlocks.meta(e).data);
         return h;
     }
 

@@ -12,6 +12,9 @@ import com.falsepattern.endlessids.mixin.helpers.SubChunkBlockHook;
 /** Массивы блоков секции и биомов чанка: ванильные или EndlessIDs, который к ванильным геттерам не пускает */
 public final class SectionBlocks {
 
+    /** Число старших массивов: id 12–15 и 16–23, метаданные 4–7 и 8–15 */
+    public static final int WIDE_PARTS = 4;
+
     private static final boolean ENDLESS_IDS = SectionBlocks.class
         .getResource("/com/falsepattern/endlessids/mixin/helpers/SubChunkBlockHook.class") != null;
     /** Расширения EndlessIDs выключаются в его конфиге по отдельности */
@@ -19,6 +22,11 @@ public final class SectionBlocks {
     private static final boolean BIOMES = ENDLESS_IDS && Endless.biomes();
 
     private SectionBlocks() {}
+
+    /** Версия EndlessIDs, чьи секции мы читаем (с 1.5.0) */
+    public static boolean endlessIdsSupported() {
+        return ENDLESS_IDS;
+    }
 
     /** id блоков могут быть больше 4095 */
     public static boolean extendedIds() {
@@ -56,6 +64,47 @@ public final class SectionBlocks {
     public static NibbleArray meta(ExtendedBlockStorage ebs) {
         return BLOCKS ? Endless.of(ebs)
             .eid$getM1Low() : ebs.getMetadataArray();
+    }
+
+    /** Ставит массивы как есть, без копии; msb может быть null */
+    public static void setArrays(ExtendedBlockStorage ebs, byte[] lsb, NibbleArray msb, NibbleArray meta) {
+        if (BLOCKS) {
+            Endless.setArrays(Endless.of(ebs), lsb, msb, meta);
+            return;
+        }
+        ebs.setBlockLSBArray(lsb);
+        if (msb != null) {
+            ebs.setBlockMSBArray(msb);
+        }
+        ebs.setBlockMetadataArray(meta);
+    }
+
+    /** Байт в старшем массиве part */
+    public static int widePartLength(int part) {
+        return (part & 1) == 0 ? 2048 : 4096;
+    }
+
+    /** Живой старший массив part или null: его нет */
+    public static byte[] widePart(ExtendedBlockStorage ebs, int part) {
+        return BLOCKS ? Endless.widePart(Endless.of(ebs), part) : null;
+    }
+
+    /** Ставит старшие массивы как есть, null — нет такого; только при extendedIds() */
+    public static void setWideParts(ExtendedBlockStorage ebs, byte[][] parts) {
+        if (parts[0] != null || parts[1] != null) {
+            createMsb(ebs);
+        }
+        Endless.setWideParts(Endless.of(ebs), parts);
+    }
+
+    /** Копия секции для чтения id, если одних lsb и msb мало; иначе null */
+    public static ExtendedBlockStorage wideCopy(ExtendedBlockStorage ebs) {
+        if (!isWide(ebs)) {
+            return null;
+        }
+        ExtendedBlockStorage out = new ExtendedBlockStorage(ebs.getYLocation(), false);
+        copy(ebs, out);
+        return out;
     }
 
     /** В секции есть id больше 4095 или метаданные больше 15: одних lsb, msb и meta мало */
@@ -98,7 +147,12 @@ public final class SectionBlocks {
         Arrays.fill(lsb(ebs), from, to, (byte) id);
         fill(id > 255 ? createMsb(ebs) : msb(ebs), from, to, id >> 8);
         fill(meta(ebs), from, to, meta);
-        if (id > 4095 || isWide(ebs)) {
+        fillHigh(ebs, from, to, id);
+    }
+
+    /** Старшие части id при заливке from…to − 1 (границы чётные); метаданные больше 15 сбрасываются */
+    public static void fillHigh(ExtendedBlockStorage ebs, int from, int to, int id) {
+        if (BLOCKS && (id > 4095 || isWide(ebs))) {
             Endless.fillHigh(Endless.of(ebs), from, to, id);
         }
     }
@@ -170,6 +224,42 @@ public final class SectionBlocks {
         }
     }
 
+    /** Биомы двумя байтами на столбик для диска и сети: младшие байты; −1 — не задан */
+    public static byte[] biomeLow(short[] biomes) {
+        byte[] out = new byte[256];
+        for (int i = 0; i < 256; i++) {
+            out[i] = (byte) biomes[i];
+        }
+        return out;
+    }
+
+    /** Старшие байты биомов; null — все id меньше 255, хватает младших */
+    public static byte[] biomeHigh(short[] biomes) {
+        boolean need = false;
+        for (int i = 0; i < 256 && !need; i++) {
+            need = unpackBiome(biomes[i]) >= 255;
+        }
+        if (!need) {
+            return null;
+        }
+        byte[] out = new byte[256];
+        for (int i = 0; i < 256; i++) {
+            out[i] = (byte) (biomes[i] >> 8);
+        }
+        return out;
+    }
+
+    /** Биомы из младших и старших (или null) байтов; id, который чанк не хранит, — не задан */
+    public static short[] biomesOf(byte[] low, byte[] high) {
+        short[] out = new short[256];
+        for (int i = 0; i < 256; i++) {
+            int id = low[i] & 255 | (high == null ? 0 : (high[i] & 255) << 8);
+            boolean unset = high == null ? id == 255 : id == 0xFFFF || !BIOMES && id > 255;
+            out[i] = unset ? -1 : packBiome(id);
+        }
+        return out;
+    }
+
     /** Обращения к классам EndlessIDs: грузится только вместе с ним */
     private static final class Endless {
 
@@ -203,7 +293,28 @@ public final class SectionBlocks {
             return nibble(b2, i) << 12 | (b3 == null ? 0 : (b3[i] & 255) << 16);
         }
 
-        /** Старшие части id; метаданные больше 15 сбрасываются */
+        static void setArrays(SubChunkBlockHook s, byte[] lsb, NibbleArray msb, NibbleArray meta) {
+            s.eid$setB1(lsb);
+            s.eid$setB2Low(msb);
+            s.eid$setM1Low(meta);
+        }
+
+        static byte[] widePart(SubChunkBlockHook s, int part) {
+            if ((part & 1) != 0) {
+                return part == 1 ? s.eid$getB3() : s.eid$getM2();
+            }
+            NibbleArray n = part == 0 ? s.eid$getB2High() : s.eid$getM1High();
+            return n == null ? null : n.data;
+        }
+
+        /** Без младшего массива EndlessIDs старший не читает: пустой создаётся */
+        static void setWideParts(SubChunkBlockHook s, byte[][] p) {
+            s.eid$setB2High(p[0] != null ? new NibbleArray(p[0], 4) : p[1] != null ? new NibbleArray(4096, 4) : null);
+            s.eid$setB3(p[1]);
+            s.eid$setM1High(p[2] != null ? new NibbleArray(p[2], 4) : p[3] != null ? new NibbleArray(4096, 4) : null);
+            s.eid$setM2(p[3]);
+        }
+
         static void fillHigh(SubChunkBlockHook s, int from, int to, int id) {
             if (id > 4095 && s.eid$getB2High() == null) {
                 s.eid$createB2High();
@@ -211,13 +322,21 @@ public final class SectionBlocks {
             if (id > 0xFFFF && s.eid$getB3() == null) {
                 s.eid$createB3();
             }
-            fill(s.eid$getB2High(), from, to, id >> 12);
-            if (s.eid$getB3() != null) {
-                Arrays.fill(s.eid$getB3(), from, to, (byte) (id >> 16));
+            spread(widePart(s, 0), from >> 1, to >> 1, (id >> 12 & 15) * 0x11);
+            spread(widePart(s, 1), from, to, id >> 16);
+            spread(widePart(s, 2), from >> 1, to >> 1, 0);
+            spread(widePart(s, 3), from, to, 0);
+        }
+
+        /** Заливка копированием, как SafeFill: её зовут и потоки кубического мира */
+        private static void spread(byte[] a, int from, int to, int v) {
+            if (a == null || from >= to) {
+                return;
             }
-            fill(s.eid$getM1High(), from, to, 0);
-            if (s.eid$getM2() != null) {
-                Arrays.fill(s.eid$getM2(), from, to, (byte) 0);
+            a[from] = (byte) v;
+            int n = to - from;
+            for (int len = 1; len < n; len <<= 1) {
+                System.arraycopy(a, from, a, from + len, Math.min(len, n - len));
             }
         }
 

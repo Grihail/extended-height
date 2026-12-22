@@ -1,5 +1,6 @@
 package io.github.extendedheight.client;
 
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Set;
@@ -10,6 +11,7 @@ import net.minecraft.world.World;
 import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
+import io.github.extendedheight.core.SectionBlocks;
 import io.github.extendedheight.core.cubic.ClientCubicWorld;
 import io.github.extendedheight.core.cubic.Cube;
 import io.github.extendedheight.core.cubic.CubicHooks;
@@ -124,10 +126,14 @@ public final class CubeRebuild {
     }
 
     /** Блок по id: 0 — не считался, 1 — непрозрачный обычный куб без тайла, 2 — иначе */
-    private static final byte[] PLAIN = new byte[4096];
+    private static byte[] plain = new byte[4096];
 
     private static boolean plain(int id) {
-        byte p = PLAIN[id];
+        byte[] t = plain;
+        if (id >= t.length) {
+            plain = t = Arrays.copyOf(t, Math.max(id + 1, t.length * 2));
+        }
+        byte p = t[id];
         if (p == 0) {
             Block b = Block.getBlockById(id);
             boolean yes = b != null && b != Blocks.air
@@ -137,14 +143,17 @@ public final class CubeRebuild {
             for (int m = 0; yes && m < 16; m++) {
                 yes = !b.hasTileEntity(m);
             }
-            PLAIN[id] = p = (byte) (yes ? 1 : 2);
+            t[id] = p = (byte) (yes ? 1 : 2);
         }
         return p == 1;
     }
 
-    private static int id(byte[] lsb, NibbleArray msb, int i) {
+    private static int id(ExtendedBlockStorage ebs, byte[] lsb, NibbleArray msb, boolean wide, int i) {
         int id = lsb[i] & 255;
         if (msb != null) {
+            if (wide) {
+                return SectionBlocks.id(ebs, i);
+            }
             id |= (i & 1) == 0 ? (msb.data[i >> 1] & 15) << 8 : (msb.data[i >> 1] >> 4 & 15) << 8;
         }
         return id;
@@ -152,10 +161,11 @@ public final class CubeRebuild {
 
     /** Все блоки хранилища — непрозрачные обычные кубы */
     private static boolean allPlain(ExtendedBlockStorage ebs) {
-        byte[] lsb = ebs.getBlockLSBArray();
-        NibbleArray msb = ebs.getBlockMSBArray();
+        byte[] lsb = SectionBlocks.lsb(ebs);
+        NibbleArray msb = SectionBlocks.msb(ebs);
+        boolean wide = SectionBlocks.isWide(ebs);
         for (int i = 0; i < 4096; i++) {
-            if (!plain(id(lsb, msb, i))) {
+            if (!plain(id(ebs, lsb, msb, wide, i))) {
                 return false;
             }
         }
@@ -167,13 +177,14 @@ public final class CubeRebuild {
         if (ebs == null || ebs.isEmpty()) {
             return false;
         }
-        byte[] lsb = ebs.getBlockLSBArray();
-        NibbleArray msb = ebs.getBlockMSBArray();
+        byte[] lsb = SectionBlocks.lsb(ebs);
+        NibbleArray msb = SectionBlocks.msb(ebs);
+        boolean wide = SectionBlocks.isWide(ebs);
         for (int a = 0; a < 16; a++) {
             for (int b = 0; b < 16; b++) {
                 // Индекс хранилища: y << 8 | z << 4 | x
                 int i = axis == 0 ? a << 8 | b << 4 | at : axis == 1 ? at << 8 | a << 4 | b : a << 8 | at << 4 | b;
-                if (!plain(id(lsb, msb, i))) {
+                if (!plain(id(ebs, lsb, msb, wide, i))) {
                     return false;
                 }
             }

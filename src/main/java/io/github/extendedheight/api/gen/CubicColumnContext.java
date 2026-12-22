@@ -2,6 +2,8 @@ package io.github.extendedheight.api.gen;
 
 import net.minecraft.world.biome.BiomeGenBase;
 
+import io.github.extendedheight.core.SectionBlocks;
+
 /** Колонка для {@link ICubicGenerator#generateColumn}. <b>Экспериментальное API</b> (кубический мир, C2–C3). */
 public final class CubicColumnContext {
 
@@ -10,7 +12,9 @@ public final class CubicColumnContext {
 
     private final long seed;
     private final int cx, cz;
+    /** Одно из двух: биомы байтами, как у ванили, или в виде чанка (EndlessIDs — id больше 255) */
     private final byte[] biomes;
+    private final short[] wideBiomes;
     private int emptyAbove = Integer.MAX_VALUE, emptyBelow = Integer.MIN_VALUE;
     private int[] surfaceHint;
 
@@ -19,6 +23,16 @@ public final class CubicColumnContext {
         this.cx = cx;
         this.cz = cz;
         this.biomes = biomes;
+        this.wideBiomes = null;
+    }
+
+    /** Биомы в виде, в котором их хранит чанк; −1 — не задан */
+    public CubicColumnContext(long seed, int cx, int cz, short[] biomes) {
+        this.seed = seed;
+        this.cx = cx;
+        this.cz = cz;
+        this.biomes = null;
+        this.wideBiomes = biomes;
     }
 
     public long seed() {
@@ -35,7 +49,11 @@ public final class CubicColumnContext {
 
     /** Биом столбика (x, z), локальные 0…15 */
     public void setBiome(int x, int z, BiomeGenBase biome) {
-        biomes[z << 4 | x] = (byte) (biome.biomeID & 255);
+        if (wideBiomes != null) {
+            wideBiomes[z << 4 | x] = SectionBlocks.packBiome(biome.biomeID);
+        } else {
+            biomes[z << 4 | x] = (byte) (biome.biomeID & 255);
+        }
     }
 
     /** C3: блоки y ≥ этого — только воздух; кубы целиком выше не генерируются */

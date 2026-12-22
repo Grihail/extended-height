@@ -11,6 +11,8 @@ import net.minecraft.nbt.NBTTagList;
 import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
+import io.github.extendedheight.core.SectionBlocks;
+
 /** Куб 16×16×16 без связи с миром: хранилище, флаги, маски столбиков и сырые NBT-списки */
 public final class Cube {
 
@@ -164,14 +166,15 @@ public final class Cube {
         if (storage == null) {
             return;
         }
-        byte[] lsb = storage.getBlockLSBArray();
-        NibbleArray msb = storage.getBlockMSBArray();
+        byte[] lsb = SectionBlocks.lsb(storage);
+        NibbleArray msb = SectionBlocks.msb(storage);
+        boolean wide = SectionBlocks.isWide(storage);
         boolean anyOpaque = false, anyBlock = false;
         for (int y = 15; y >= 0 && !anyOpaque; y--) {
             int idx = y << 8 | z << 4 | x;
             int id = lsb[idx] & 0xFF;
             if (msb != null) {
-                id |= msb.get(x, y, z) << 8;
+                id = wide ? SectionBlocks.id(storage, idx) : id | msb.get(x, y, z) << 8;
             }
             if (id == 0) {
                 continue;
@@ -202,8 +205,13 @@ public final class Cube {
         if (ebs.getSkylightArray() != null) {
             n += 2048;
         }
-        if (ebs.getBlockMSBArray() != null) {
+        if (SectionBlocks.msb(ebs) != null) {
             n += 2048;
+        }
+        for (int k = 0; k < SectionBlocks.WIDE_PARTS && SectionBlocks.isWide(ebs); k++) {
+            if (SectionBlocks.widePart(ebs, k) != null) {
+                n += SectionBlocks.widePartLength(k);
+            }
         }
         return n;
     }

@@ -43,6 +43,7 @@ import io.github.extendedheight.api.gen.ICubicGenerator;
 import io.github.extendedheight.core.EhConfig;
 import io.github.extendedheight.core.ICubicChunk;
 import io.github.extendedheight.core.RangeResolver;
+import io.github.extendedheight.core.SectionBlocks;
 import io.github.extendedheight.core.cubic.gen.CubeDecorators;
 import io.github.extendedheight.core.cubic.gen.CubePipeline;
 import io.github.extendedheight.core.cubic.io.CubicStorage;
@@ -260,7 +261,9 @@ public final class CubicWorld {
         Chunk chunk = new Chunk(world, cx, cz);
         ICubicGenerator g = generator();
         if (g != null) {
-            g.generateColumn(new CubicColumnContext(world.getSeed(), cx, cz, chunk.getBiomeArray()));
+            short[] biomes = SectionBlocks.biomes(chunk);
+            g.generateColumn(new CubicColumnContext(world.getSeed(), cx, cz, biomes));
+            SectionBlocks.setBiomes(chunk, biomes);
         }
         chunk.isModified = true;
         light.columnReady((CubicColumn) ((ICubicChunk) chunk).eh$cubic());
@@ -285,7 +288,7 @@ public final class CubicWorld {
         }
         Chunk chunk = new Chunk(world, cx, cz);
         CubicColumn col = (CubicColumn) ((ICubicChunk) chunk).eh$cubic();
-        System.arraycopy(data.biomes, 0, chunk.getBiomeArray(), 0, 256);
+        SectionBlocks.setBiomes(chunk, data.biomes);
         chunk.inhabitedTime = data.inhabitedTime;
         chunk.isTerrainPopulated = data.populated;
         col.surface = data.surface;
@@ -318,7 +321,7 @@ public final class CubicWorld {
             }
         }
         ColumnData data = new ColumnData(col.cx, col.cz);
-        data.biomes = chunk.getBiomeArray();
+        data.biomes = SectionBlocks.biomes(chunk);
         data.inhabitedTime = chunk.inhabitedTime;
         data.lastUpdate = world.getTotalWorldTime();
         data.populated = chunk.isTerrainPopulated;

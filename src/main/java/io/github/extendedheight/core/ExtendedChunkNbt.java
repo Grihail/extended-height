@@ -62,11 +62,11 @@ public final class ExtendedChunkNbt {
     /** Массивы одной секции из NBT (Blocks, Add, Data, BlockLight, SkyLight); общее с кубами */
     public static ExtendedBlockStorage readSection(NBTTagCompound section, int yBase, boolean hasSky) {
         ExtendedBlockStorage ebs = new ExtendedBlockStorage(yBase, hasSky);
-        ebs.setBlockLSBArray(section.getByteArray("Blocks"));
-        if (section.hasKey("Add", 7)) {
-            ebs.setBlockMSBArray(new NibbleArray(section.getByteArray("Add"), 4));
-        }
-        ebs.setBlockMetadataArray(new NibbleArray(section.getByteArray("Data"), 4));
+        SectionBlocks.setArrays(
+            ebs,
+            section.getByteArray("Blocks"),
+            section.hasKey("Add", 7) ? new NibbleArray(section.getByteArray("Add"), 4) : null,
+            new NibbleArray(section.getByteArray("Data"), 4));
         ebs.setBlocklightArray(new NibbleArray(section.getByteArray("BlockLight"), 4));
         if (hasSky) {
             ebs.setSkylightArray(new NibbleArray(section.getByteArray("SkyLight"), 4));

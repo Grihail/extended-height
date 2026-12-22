@@ -27,6 +27,7 @@ import io.github.extendedheight.api.HeightRange;
 import io.github.extendedheight.core.CubicTable;
 import io.github.extendedheight.core.ICubicTableHolder;
 import io.github.extendedheight.core.IHeightTableHolder;
+import io.github.extendedheight.core.SectionBlocks;
 import io.github.extendedheight.core.cubic.ColumnData;
 import io.github.extendedheight.core.cubic.Cube;
 import io.github.extendedheight.core.cubic.CubeNbt;
@@ -79,10 +80,8 @@ final class CubicStorageTests {
             backNoSky.storage() != null && backNoSky.storage()
                 .getSkylightArray() == null
                 && java.util.Arrays.equals(
-                    noSky.storage()
-                        .getBlockLSBArray(),
-                    backNoSky.storage()
-                        .getBlockLSBArray())
+                    SectionBlocks.lsb(noSky.storage()),
+                    SectionBlocks.lsb(backNoSky.storage()))
                 && java.util.Arrays.equals(
                     noSky.storage()
                         .getBlocklightArray().data,
@@ -95,6 +94,68 @@ final class CubicStorageTests {
         String cd = diff(col, colBack);
         t.check("cubic: column NBT round trip (biomes, surface index, Level, pending)", cd == null, cd);
         codecRoundTrip();
+        wideRoundTrip();
+    }
+
+    /** Старшие части id и метаданных: с EndlessIDs возвращаются, без него их блоки — воздух */
+    private void wideRoundTrip() throws IOException {
+        String[] keys = { "AddHigh", "AddTop", "DataHigh", "DataTop" };
+        int bad = 0, total = 0;
+        String first = null;
+        for (int n = 1; n < 16; n++) {
+            Cube c = makeCube(2, n, -n, 3);
+            NBTTagCompound nbt = CubeNbt.writeCube(c, true);
+            byte[][] parts = new byte[4][];
+            for (int k = 0; k < 4; k++) {
+                if ((n >> k & 1) != 0) {
+                    parts[k] = new byte[SectionBlocks.widePartLength(k)];
+                    // Половина куба с большими id, половина без них
+                    byte[] half = new byte[parts[k].length / 2];
+                    rand.nextBytes(half);
+                    System.arraycopy(half, 0, parts[k], 0, half.length);
+                    nbt.setByteArray(keys[k], parts[k]);
+                }
+            }
+            boolean inlined = CubeCodec.inlineEntry(nbt) != 0;
+            Cube back = CubeNbt.readCube(CubeCodec.decode(CubeCodec.encode(nbt)), n, -n, 3, true);
+            NBTTagCompound again = CubeNbt.writeCube(back, true);
+            String d = inlined ? "inlined" : null;
+            for (int i = 0; i < 4096 && d == null; i++) {
+                int high = nibble(parts[0], i) << 12 | (parts[1] == null ? 0 : (parts[1][i] & 255) << 16);
+                int was = SectionBlocks.id(c.storage(), i) | high;
+                int want = SectionBlocks.extendedIds() || high == 0 ? was : 0;
+                int got = SectionBlocks.id(back.storage(), i);
+                if (got != want) d = "id at " + i + ": " + got + ", expected " + want;
+            }
+            for (int k = 0; k < 4 && d == null; k++) {
+                byte[] kept = again.hasKey(keys[k], 7) ? again.getByteArray(keys[k]) : null;
+                if (!java.util.Arrays.equals(kept, SectionBlocks.extendedIds() ? parts[k] : null)) d = keys[k];
+            }
+            total++;
+            if (d != null) {
+                bad++;
+                if (first == null) first = "parts " + n + ": " + d;
+            }
+        }
+        t.check(
+            "cubic: ids above 4095 and wide metadata " + (SectionBlocks.extendedIds() ? "round trip" : "are read as air")
+                + " ("
+                + total
+                + " cubes)",
+            bad == 0,
+            bad + " differ, first: " + first);
+
+        ColumnData col = makeColumn(3, 4);
+        for (int i = 0; i < 256; i++) {
+            col.biomes[i] = SectionBlocks.packBiome(i * 7);
+        }
+        col.biomes[5] = -1;
+        ColumnData back = CubeNbt.readColumn(viaBytes(CubeNbt.writeColumn(col)), 3, 4);
+        t.check("cubic: column biomes round trip", java.util.Arrays.equals(col.biomes, back.biomes), "differ");
+    }
+
+    private static int nibble(byte[] a, int i) {
+        return a == null ? 0 : a[i >> 1] >> ((i & 1) << 2) & 15;
     }
 
     /** Кодек v2: палитра и свет туда-обратно; однородные кубы — в записи оглавления */
@@ -158,13 +219,11 @@ final class CubicStorageTests {
     private static Cube uniformCube(int id, int meta, boolean sky, boolean light15, int cx, int cy, int cz) {
         Cube c = new Cube(cx, cy, cz);
         ExtendedBlockStorage ebs = new ExtendedBlockStorage(cy << 4, sky);
-        java.util.Arrays.fill(ebs.getBlockLSBArray(), (byte) id);
+        java.util.Arrays.fill(SectionBlocks.lsb(ebs), (byte) id);
         if (id > 255) {
-            NibbleArray msb = new NibbleArray(4096, 4);
-            java.util.Arrays.fill(msb.data, (byte) ((id >> 8) * 0x11));
-            ebs.setBlockMSBArray(msb);
+            java.util.Arrays.fill(SectionBlocks.createMsb(ebs).data, (byte) ((id >> 8) * 0x11));
         }
-        java.util.Arrays.fill(ebs.getMetadataArray().data, (byte) (meta * 0x11));
+        java.util.Arrays.fill(SectionBlocks.meta(ebs).data, (byte) (meta * 0x11));
         if (light15) {
             java.util.Arrays.fill(ebs.getBlocklightArray().data, (byte) 0xFF);
             if (sky) java.util.Arrays.fill(ebs.getSkylightArray().data, (byte) 0xFF);
@@ -881,8 +940,8 @@ final class CubicStorageTests {
             return c;
         }
         ExtendedBlockStorage ebs = new ExtendedBlockStorage(cy << 4, true);
-        byte[] lsb = ebs.getBlockLSBArray();
-        NibbleArray meta = ebs.getMetadataArray();
+        byte[] lsb = SectionBlocks.lsb(ebs);
+        NibbleArray meta = SectionBlocks.meta(ebs);
         NibbleArray sky = ebs.getSkylightArray();
         for (int y = 0; y < 16; y++) {
             for (int z = 0; z < 16; z++) {
@@ -917,17 +976,15 @@ final class CubicStorageTests {
             return c;
         }
         ExtendedBlockStorage ebs = new ExtendedBlockStorage(cy << 4, true);
-        byte[] lsb = ebs.getBlockLSBArray();
+        byte[] lsb = SectionBlocks.lsb(ebs);
         if (kind == 1) {
             java.util.Arrays.fill(lsb, (byte) 1);
         } else {
             rand.nextBytes(lsb);
             if (kind == 2) {
-                NibbleArray msb = new NibbleArray(4096, 4);
-                rand.nextBytes(msb.data);
-                ebs.setBlockMSBArray(msb);
+                rand.nextBytes(SectionBlocks.createMsb(ebs).data);
             }
-            rand.nextBytes(ebs.getMetadataArray().data);
+            rand.nextBytes(SectionBlocks.meta(ebs).data);
             rand.nextBytes(ebs.getBlocklightArray().data);
             rand.nextBytes(ebs.getSkylightArray().data);
         }
@@ -970,7 +1027,9 @@ final class CubicStorageTests {
 
     private ColumnData makeColumn(int cx, int cz) {
         ColumnData col = new ColumnData(cx, cz);
-        rand.nextBytes(col.biomes);
+        byte[] biomes = new byte[256];
+        rand.nextBytes(biomes);
+        col.biomes = SectionBlocks.biomesOf(biomes, null);
         col.inhabitedTime = 1234;
         col.lastUpdate = 99;
         col.populated = true;
@@ -1033,12 +1092,16 @@ final class CubicStorageTests {
     static long blocksHash(Cube c) {
         ExtendedBlockStorage s = c.storage();
         long h = 0xcbf29ce484222325L;
-        h = fnv(h, s.getBlockLSBArray());
-        NibbleArray msb = s.getBlockMSBArray();
+        h = fnv(h, SectionBlocks.lsb(s));
+        NibbleArray msb = SectionBlocks.msb(s);
         h = fnv(h, msb == null ? new byte[2048] : msb.data);
-        h = fnv(h, s.getMetadataArray().data);
+        h = fnv(h, SectionBlocks.meta(s).data);
         h = fnv(h, s.getBlocklightArray().data);
         if (s.getSkylightArray() != null) h = fnv(h, s.getSkylightArray().data);
+        for (int k = 0; k < SectionBlocks.WIDE_PARTS; k++) {
+            byte[] wide = SectionBlocks.widePart(s, k);
+            if (wide != null) h = fnv(h, wide);
+        }
         return h ^ s.getYLocation();
     }
 

@@ -13,6 +13,7 @@ import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
 import io.github.extendedheight.api.gen.CubicColumnContext;
+import io.github.extendedheight.core.SectionBlocks;
 import io.github.extendedheight.core.cubic.gen.CubeLight;
 import io.github.extendedheight.core.cubic.gen.CubePipeline;
 import io.github.extendedheight.core.cubic.io.CubicStorage;
@@ -199,13 +200,14 @@ public final class CubicLight implements CubePipeline.SkyView {
 
     /** Верхний непрозрачный y столбика i в хранилище не выше строки from или NONE */
     private static int scanDown(ExtendedBlockStorage ebs, int[] opacity, int i, int from) {
-        byte[] lsb = ebs.getBlockLSBArray();
-        NibbleArray m = ebs.getBlockMSBArray();
+        byte[] lsb = SectionBlocks.lsb(ebs);
+        NibbleArray m = SectionBlocks.msb(ebs);
+        boolean wide = SectionBlocks.isWide(ebs);
         for (int y = from; y >= 0; y--) {
             int idx = y << 8 | i;
             int id = lsb[idx] & 255;
             if (m != null) {
-                id |= m.get(i & 15, y, i >> 4) << 8;
+                id = wide ? SectionBlocks.id(ebs, idx) : id | m.get(i & 15, y, i >> 4) << 8;
             }
             if (opacity[id] > 0) {
                 return ebs.getYLocation() + y;
